@@ -241,6 +241,7 @@ std::atomic<bool>  g_experimentalEngines{ false }; // show WebRTC AEC3 / NKF-AEC
 // the chain rate — only the splice upsamples to 48 kHz.
 std::atomic<bool>  g_highbandEnabled{ true };
 std::atomic<bool>  g_residSuppress{ true };   // residual echo suppressor (post-AEC)
+std::atomic<bool>  g_agcEnabled{ false };     // auto-gain control (off by default)
 // High-band mix (0..1): the real 8-24 kHz band is raw mic, so its level
 // is a taste knob, not a fixed law. After the FIR resampler fix the
 // low band is flat to 7.5 kHz, so 0.7-1.0 gives more air.
@@ -1049,7 +1050,7 @@ void SaveSettings() {
         << 0 << "\n"  // retired: show-legacy-engines toggle
         << (g_experimentalEngines.load() ? 1 : 0) << "\n"  // experimental engines flag
        << 0 << "\n"  // retired: nuked DEC-toggle slot
-       << 11 << "\n"  // config gen (11: auto 48 kHz migration; 10: high-band mix slot 32)
+       << 12 << "\n"  // config gen (12: AGC slot 34; 11: auto 48 kHz migration)
       << 0 << "\n"  // retired: NKF WPE dereverb (kept for file alignment)
       << (int)(g_soundboardGain.load() * 100) << "\n"   // soundboard gain (%)
       << (g_monitorEnabled.load() ? 1 : 0) << "\n"      // soundboard monitor on/off
@@ -1058,7 +1059,8 @@ void SaveSettings() {
       << g_nsBackend.load() << "\n"                   // slot 30: NS backend (0=off,1=DTLN-NS,2=Hush,3=GTCRN)
       << (g_highbandEnabled.load() ? 1 : 0) << "\n"    // slot 31: high-band splice (default ON)
       << (int)lrintf(g_hbMix.load() * 100.0f) << "\n"   // slot 32: high-band mix (%)
-      << (g_residSuppress.load() ? 1 : 0) << "\n";      // slot 33: residual echo suppression
+      << (g_residSuppress.load() ? 1 : 0) << "\n"      // slot 33: residual echo suppression
+      << (g_agcEnabled.load() ? 1 : 0) << "\n";     // slot 34: auto-gain control
 }
 
 void LoadSettings() {
@@ -1176,10 +1178,12 @@ void LoadSettings() {
         // Slot 33: residual echo suppression (default on when missing).
         int rsRaw = 1;
         if (f >> rsRaw) g_residSuppress.store(rsRaw != 0);
-        // Slot 34 (retired): residual echo delay. Read positionally
-        // to keep old configs aligned; value ignored.
-        int rdSkip = 0;
-        if (f >> rdSkip) { (void)rdSkip; }
+        // Slot 34: auto-gain control (gen 12+). Read positionally;
+        // older files hold the retired residual-delay value (ignored).
+        int agcRaw = 0;
+        if (f >> agcRaw) {
+            if (pgen >= 12) g_agcEnabled.store(agcRaw != 0);
+        }
         // "High Quality" was cut: generation-1 indices slide down
         // (2→Discord, 3→2, 4→3, 5→4). Running engine/rate are
         // separate fields, unaffected. Anything else lands on Discord.
@@ -1296,6 +1300,7 @@ void ResetToDefaults() {
     g_highbandEnabled.store(true);
     g_hbMix.store(1.0f);
     g_residSuppress.store(true);
+    g_agcEnabled.store(false);
     g_minimizeToTray = true;
     g_listenToSelf = false;
     g_micGain.store(1.0f);
@@ -1755,6 +1760,32 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
         }
     }
 
+    // Auto-gain control (AGC): normalizes the cleaned voice to a
+    // target level (-18 dBFS) with slow attack/release to avoid
+    // pumping. Only boosts when signal is present (gated by the
+    // expander above). Floor 0.25x, ceiling 4.0x (12 dB).
+    // Runs on the 16 kHz cleaned frame so it controls voice level
+    // before the high-band splice.
+    if (g_agcEnabled.load()) {
+        static float agcGain = 1.0f;
+        float rms = 0;
+        for (int i = 0; i < fs; i++)
+            rms += (float)cleanedFrame[i] * cleanedFrame[i];
+        rms = sqrtf(rms / fs);
+        if (rms > 10.0f) {  // only adapt when voice is present
+            const float target = 0.125f * 32768.0f;  // -18 dBFS
+            float desired = target / (rms + 1.0f);
+            if (desired < 0.25f) desired = 0.25f;
+            if (desired > 4.0f) desired = 4.0f;
+            // slow attack, slower release
+            if (desired > agcGain)
+                agcGain += (desired - agcGain) * 0.05f;  // ~200ms attack
+            else
+                agcGain += (desired - agcGain) * 0.01f;  // ~1s release
+        }
+        for (int i = 0; i < fs; i++)
+            cleanedFrame[i] = clamp_s16((int)((float)cleanedFrame[i] * agcGain));
+    }
 
     float rms_mic = 0, rms_ref = 0, rms_out = 0;
     for (int i = 0; i < fs; i++) {
@@ -2529,6 +2560,19 @@ void DrawEngineSection() {
             "loopback reference to attenuate echo-dominated frames.\n"
             "Floor 0.2 (never fully mutes). Helps the minimal residual\n"
             "echo left by DTLN. Turn off if your voice sounds over-cut.");
+
+    bool agc = g_agcEnabled.load();
+    if (ImGui::Checkbox("Auto-gain (AGC)", &agc)) {
+        g_agcEnabled.store(agc);
+        SaveSettings();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "Auto-gain control: normalizes your voice to a consistent\n"
+            "level (-18 dBFS). Slow attack/release to avoid pumping.\n"
+            "Useful for streaming (OBS) where volume consistency matters.\n"
+            "Turn off if your voice sounds unnatural or if OBS has its\n"
+            "own AGC enabled (avoid double-processing).");
 
     // (Echo delay slider removed: time-domain suppressor uses
     // instantaneous RMS, no delay alignment needed.)
