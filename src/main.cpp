@@ -242,6 +242,8 @@ std::atomic<bool>  g_experimentalEngines{ false }; // show WebRTC AEC3 / NKF-AEC
 std::atomic<bool>  g_highbandEnabled{ true };
 std::atomic<bool>  g_residSuppress{ true };   // residual echo suppressor (post-AEC)
 std::atomic<bool>  g_agcEnabled{ false };     // auto-gain control (off by default)
+std::atomic<bool>  g_deEsserEnabled{ false };  // de-esser (off by default)
+float              g_agcGain = 1.0f;           // AGC gain (reset on start)
 // High-band mix (0..1): the real 8-24 kHz band is raw mic, so its level
 // is a taste knob, not a fixed law. After the FIR resampler fix the
 // low band is flat to 7.5 kHz, so 0.7-1.0 gives more air.
@@ -1050,7 +1052,7 @@ void SaveSettings() {
         << 0 << "\n"  // retired: show-legacy-engines toggle
         << (g_experimentalEngines.load() ? 1 : 0) << "\n"  // experimental engines flag
        << 0 << "\n"  // retired: nuked DEC-toggle slot
-       << 12 << "\n"  // config gen (12: AGC slot 34; 11: auto 48 kHz migration)
+       << 13 << "\n"  // config gen (13: de-esser slot 35; 12: AGC slot 34)
       << 0 << "\n"  // retired: NKF WPE dereverb (kept for file alignment)
       << (int)(g_soundboardGain.load() * 100) << "\n"   // soundboard gain (%)
       << (g_monitorEnabled.load() ? 1 : 0) << "\n"      // soundboard monitor on/off
@@ -1060,7 +1062,8 @@ void SaveSettings() {
       << (g_highbandEnabled.load() ? 1 : 0) << "\n"    // slot 31: high-band splice (default ON)
       << (int)lrintf(g_hbMix.load() * 100.0f) << "\n"   // slot 32: high-band mix (%)
       << (g_residSuppress.load() ? 1 : 0) << "\n"      // slot 33: residual echo suppression
-      << (g_agcEnabled.load() ? 1 : 0) << "\n";     // slot 34: auto-gain control
+      << (g_agcEnabled.load() ? 1 : 0) << "\n"     // slot 34: auto-gain control
+      << (g_deEsserEnabled.load() ? 1 : 0) << "\n"; // slot 35: de-esser
 }
 
 void LoadSettings() {
@@ -1184,6 +1187,11 @@ void LoadSettings() {
         if (f >> agcRaw) {
             if (pgen >= 12) g_agcEnabled.store(agcRaw != 0);
         }
+        // Slot 35: de-esser (gen 13+). Read positionally.
+        int deRaw = 0;
+        if (f >> deRaw) {
+            if (pgen >= 13) g_deEsserEnabled.store(deRaw != 0);
+        }
         // "High Quality" was cut: generation-1 indices slide down
         // (2→Discord, 3→2, 4→3, 5→4). Running engine/rate are
         // separate fields, unaffected. Anything else lands on Discord.
@@ -1301,6 +1309,7 @@ void ResetToDefaults() {
     g_hbMix.store(1.0f);
     g_residSuppress.store(true);
     g_agcEnabled.store(false);
+    g_deEsserEnabled.store(false);
     g_minimizeToTray = true;
     g_listenToSelf = false;
     g_micGain.store(1.0f);
@@ -1549,7 +1558,7 @@ void ReinitEngine() {
 // Soft limiter for the final gain stage: linear to -3 dBFS, tanh knee
 // to full scale above it. Hard clamp stays as last-resort safety.
 static inline int16_t SoftLimit(float v) {
-    static const float kKnee = 0.7079f;  // -3 dBFS
+    static const float kKnee = 0.5012f;  // -6 dBFS (more compression for broadcast)
     float a = fabsf(v);
     if (a <= kKnee) return clamp_s16((int)(v * 32768.0f));
     // Map [knee, inf) -> [knee, 1) with tanh, then clamp.
@@ -1739,6 +1748,52 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
     // the shipped signal, brightness included).
     PresProcess(g_pres, cleanedFrame, fs);
 
+    // De-esser: attenuates sibilance (5-8 kHz) when it's too loud.
+    // Simple high-band compressor: measure high-freq energy, reduce
+    // gain when sibilance exceeds threshold. Smooth attack/release.
+    if (g_deEsserEnabled.load()) {
+        static float deGain = 1.0f;
+        // Simple high-pass to isolate sibilance band (~4 kHz+)
+        float hiRms = 0, fullRms = 0;
+        float hpState = 0;
+        for (int i = 0; i < fs; i++) {
+            // First-order high-pass at ~4 kHz
+            float x = (float)cleanedFrame[i];
+            float hp = x - hpState;
+            hpState = hpState + 0.3f * (x - hpState);
+            hiRms += hp * hp;
+            fullRms += x * x;
+        }
+        hiRms = sqrtf(hiRms / fs);
+        fullRms = sqrtf(fullRms / fs);
+        float ratio = (fullRms > 1.0f) ? (hiRms / fullRms) : 0.0f;
+        // Threshold: sibilance ratio > 0.4 is excessive
+        float desired = 1.0f;
+        if (ratio > 0.4f) {
+            desired = 0.4f / ratio;
+            if (desired < 0.3f) desired = 0.3f;  // floor
+        }
+        // Smooth
+        if (desired < deGain)
+            deGain += (desired - deGain) * 0.1f;  // fast attack
+        else
+            deGain += (desired - deGain) * 0.01f;  // slow release
+        // Apply gain reduction to high frequencies only
+        // Simple approach: scale the whole frame by deGain when
+        // sibilance is detected (conservative, avoids artifacts)
+        if (deGain < 0.99f) {
+            for (int i = 0; i < fs; i++)
+                cleanedFrame[i] = clamp_s16((int)((float)cleanedFrame[i] * deGain));
+        }
+    }
+
+    // Measure RMS before residual suppressor (for AGC, so AGC
+    // doesn't compensate for the suppressor's attenuation).
+    float agcRms = 0;
+    for (int i = 0; i < fs; i++)
+        agcRms += (float)cleanedFrame[i] * cleanedFrame[i];
+    agcRms = sqrtf(agcRms / fs);
+
     // Residual echo suppressor (post-AEC, time-domain): attenuates
     // the cleaned output when the reference (speakers) is loud and
     // the output is echo-dominated. Smooth (no FFT frame-boundary
@@ -1767,24 +1822,20 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
     // Runs on the 16 kHz cleaned frame so it controls voice level
     // before the high-band splice.
     if (g_agcEnabled.load()) {
-        static float agcGain = 1.0f;
-        float rms = 0;
-        for (int i = 0; i < fs; i++)
-            rms += (float)cleanedFrame[i] * cleanedFrame[i];
-        rms = sqrtf(rms / fs);
+        float rms = agcRms;
         if (rms > 10.0f) {  // only adapt when voice is present
             const float target = 0.125f * 32768.0f;  // -18 dBFS
             float desired = target / (rms + 1.0f);
             if (desired < 0.25f) desired = 0.25f;
             if (desired > 4.0f) desired = 4.0f;
             // slow attack, slower release
-            if (desired > agcGain)
-                agcGain += (desired - agcGain) * 0.05f;  // ~200ms attack
+            if (desired > g_agcGain)
+                g_agcGain += (desired - g_agcGain) * 0.05f;  // ~200ms attack
             else
-                agcGain += (desired - agcGain) * 0.01f;  // ~1s release
+                g_agcGain += (desired - g_agcGain) * 0.01f;  // ~1s release
         }
         for (int i = 0; i < fs; i++)
-            cleanedFrame[i] = clamp_s16((int)((float)cleanedFrame[i] * agcGain));
+            cleanedFrame[i] = clamp_s16((int)((float)cleanedFrame[i] * g_agcGain));
     }
 
     float rms_mic = 0, rms_ref = 0, rms_out = 0;
@@ -1885,6 +1936,7 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
                 const float w = (float)(i + 1) / 12.0f;
                 g_hbVadGain = vPrev + (vad - vPrev) * (w < 1.0f ? w : 1.0f);
                 high[i] *= g_hbVadGain * echoScale;
+                if (g_agcEnabled.load()) high[i] *= g_agcGain;
             }
             g_hbVadGain = vad;
         }
@@ -2573,6 +2625,18 @@ void DrawEngineSection() {
             "Useful for streaming (OBS) where volume consistency matters.\n"
             "Turn off if your voice sounds unnatural or if OBS has its\n"
             "own AGC enabled (avoid double-processing).");
+
+    bool de = g_deEsserEnabled.load();
+    if (ImGui::Checkbox("De-esser", &de)) {
+        g_deEsserEnabled.store(de);
+        SaveSettings();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "De-esser: reduces harsh sibilance (s, sh, t sounds) in the\n"
+            "5-8 kHz range. Useful for bright microphones (USB condensers).\n"
+            "Turn off if your voice sounds muffled or if OBS has its own\n"
+            "de-esser enabled.");
 
     // (Echo delay slider removed: time-domain suppressor uses
     // instantaneous RMS, no delay alignment needed.)

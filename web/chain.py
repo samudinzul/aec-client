@@ -134,6 +134,19 @@ EXPAND_HANG_MS = 200
 PRES_FC = 5000.0
 PRES_GAIN_DB = 4.0
 
+# AGC constants (desktop parity): target -18 dBFS, slow attack/release.
+AGC_TARGET = 0.125  # -18 dBFS
+AGC_ATTACK = 0.05    # ~200ms attack
+AGC_RELEASE = 0.01   # ~1s release
+AGC_MIN_GAIN = 0.25
+AGC_MAX_GAIN = 4.0
+AGC_GATE_RMS = 10.0 / 32768.0  # only adapt when voice present
+
+# Residual echo suppressor (time-domain, desktop parity): attenuate
+# when ref is loud and output is echo-dominated. Floor 0.2.
+RESID_FLOOR = 0.2
+RESID_REF_THRESH = 50.0
+RESID_RATIO = 0.7
 
 class Chain:
     def __init__(self, model_dir="models", num_threads=2):
@@ -186,12 +199,18 @@ class Chain:
         self._pres_a = (2.0 * ((_a - 1.0) - (_a + 1.0) * _cc) / _a0,
                         ((_a + 1.0) - (_a - 1.0) * _cc - _be) / _a0)
         self._pres_s = [0.0, 0.0, 0.0, 0.0]
-
+        # AGC state (desktop parity)
+        self._agc_gain = 1.0
+        # Residual suppressor state (desktop parity)
+        self._resid_enabled = False
     def _hpf_reset(self):
         self._hpf_s = [0.0, 0.0, 0.0, 0.0]
         self._exp_s = {"gain": 1.0, "hang": 0, "open": True}
         self._pres_s = [0.0, 0.0, 0.0, 0.0]
-
+        # AGC state (desktop parity)
+        self._agc_gain = 1.0
+        # Residual suppressor state (desktop parity)
+        self._resid_enabled = False
     def _hpf_run(self, frame_f32):
         # In-place Direct Form I over one frame (any length); mirrors
         # HpfProcess in src/main.cpp apart from float-vs-double
@@ -260,6 +279,57 @@ class Chain:
             out[i] = y
         self._pres_s = [x1, x2, y1, y2]
         return out
+
+    def _resid_run(self, cleaned_f32, ref_i16):
+        """Time-domain residual echo suppressor (desktop parity).
+
+        Attenuates when ref is loud and output is echo-dominated.
+        Floor 0.2 so voice is never fully muted.
+        """
+        if not self._resid_enabled:
+            return cleaned_f32
+        ref_rms = float(np.sqrt(np.mean(
+            np.asarray(ref_i16, dtype=np.float32) ** 2)))
+        out_rms = float(np.sqrt(np.mean(
+            np.asarray(cleaned_f32, dtype=np.float32) ** 2)))
+        if ref_rms > RESID_REF_THRESH / 32768.0 and out_rms < ref_rms * RESID_RATIO:
+            atten = out_rms / (ref_rms + 1.0 / 32768.0)
+            atten = max(RESID_FLOOR, min(1.0, atten))
+            return (np.asarray(cleaned_f32, dtype=np.float32) * atten).astype(np.float32)
+        return cleaned_f32
+
+    def _agc_run(self, cleaned_f32):
+        """Auto-gain control (desktop parity).
+
+        Normalizes to -18 dBFS with slow attack/release.
+        """
+        x = np.asarray(cleaned_f32, dtype=np.float32)
+        rms = float(np.sqrt(np.mean(x ** 2))) if x.size else 0.0
+        if rms > AGC_GATE_RMS:
+            target = AGC_TARGET
+            desired = target / (rms + 1e-9)
+            desired = max(AGC_MIN_GAIN, min(AGC_MAX_GAIN, desired))
+            if desired > self._agc_gain:
+                self._agc_gain += (desired - self._agc_gain) * AGC_ATTACK
+            else:
+                self._agc_gain += (desired - self._agc_gain) * AGC_RELEASE
+        return (x * self._agc_gain).astype(np.float32)
+
+    @property
+    def resid_enabled(self):
+        return self._resid_enabled
+
+    @resid_enabled.setter
+    def resid_enabled(self, value):
+        self._resid_enabled = bool(value)
+
+    @property
+    def agc_enabled(self):
+        return getattr(self, '_agc_enabled', False)
+
+    @agc_enabled.setter
+    def agc_enabled(self, value):
+        self._agc_enabled = bool(value)
 
     @property
     def ns_enabled(self):
@@ -410,7 +480,8 @@ class Chain:
                     self._load_engines()
             self.running = True
             self.frames = 0
-            self._hpf_reset()  # fresh filter memory every Start
+            self._hpf_reset()
+            self._agc_gain = 1.0  # fresh filter memory every Start
             # NS broken is fail-open (pre-existing contract):
             # start succeeds, the error rides along for the UI.
             # The error reported is the ACTIVE backend's: a hush pick
@@ -452,13 +523,9 @@ class Chain:
         ref = np.asarray(ref_i16, dtype=np.int16)
         if not self.running or self.dtln is None:
             return mic.copy()
-        if self.mic_gain != 1.0:
-            # Mic preamp: amplify the mic (and everything it
-            # picked up, echo included) before the engine.
-            # The != 1.0 guard keeps the default path
-            # bit-identical (no extra conversion).
-            mic = np.clip(mic.astype(np.float32) * self.mic_gain,
-                          -32768.0, 32767.0).astype(np.int16)
+        # Mic preamp moved to post-processing (desktop parity):
+        # amplify the cleaned output, not the raw mic (which would
+        # amplify echo before cancellation).
         with self._swap_lock:
             engine, backend = self.engine, self._backend
             ns_backend = self.ns_backend
@@ -494,6 +561,15 @@ class Chain:
             # Presence shelf just after the expander (desktop parity):
             # in-band clarity lift, meters read the shipped signal.
             fh = self._pres_run(fh)
+            # Residual echo suppressor (desktop parity): time-domain.
+            if self._resid_enabled:
+                fh = self._resid_run(fh, ref_i16)
+            # AGC (desktop parity): normalize to -18 dBFS.
+            if getattr(self, '_agc_enabled', False):
+                fh = self._agc_run(fh)
+            # Mic gain applied post-processing (desktop parity).
+            if self.mic_gain != 1.0:
+                fh = np.clip(fh * self.mic_gain, -1.0, 1.0)
             cleaned = dsp.f32_to_i16_round(fh)
             self.frames += 1
             return cleaned

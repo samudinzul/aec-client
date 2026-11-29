@@ -102,6 +102,8 @@
   <div id="nsHushHint" class="hint" hidden>Hush needs onnxruntime (engines pack) or the weya_nc library (see web/README.md).</div>
   <div class="hint">Applies live: switch backends mid-call to compare, Off hears the raw echo-cancelled voice.</div>
   <div id="enginfo" class="hint"></div>
+  <label class="chk"><input type="checkbox" id="residOn"> Residual echo suppression</label>
+  <label class="chk"><input type="checkbox" id="agcOn"> Auto-gain (AGC)</label>
   <div id="statusSummary" class="hint" style="color:#aab2c0;margin-top:4px;"></div>
   <div id="chainStatus" class="hint" style="color:#9fd3a8;font-weight:bold;margin-top:8px;"></div>
   <label class="chk"><input type="checkbox" id="listenOn">
@@ -255,7 +257,9 @@ function savePrefs() {
     trayEnabled: $('trayOn').checked,
     listenToSelf: $('listenOn').checked,
     profile: profVal(),
-    experimentalEngines: $('expOn').checked});
+    experimentalEngines: $('expOn').checked,
+    residEnabled: $('residOn').checked,
+    agcEnabled: $('agcOn').checked});
 }
 function applyEngineAvailability(engines) {
   if (engines !== undefined) window._enginesCache = engines;
@@ -308,6 +312,8 @@ function showGain() {
 // app): a change while running applies after Stop -> Start.
 ['mic','ref','out'].forEach(id => $(id).addEventListener('change', () => {
   savePrefs();
+  $('residOn').addEventListener('change', () => { savePrefs(); });
+  $('agcOn').addEventListener('change', () => { savePrefs(); });
   $('devhint').textContent = running
     ? 'Stop, then Start to apply the new device.'
     : '';
@@ -444,6 +450,8 @@ function connect() {
       setNsBackend(st.nsBackend);
     if (st.listenToSelf !== undefined && !!st.listenToSelf !== $('listenOn').checked)
       $('listenOn').checked = !!st.listenToSelf;
+    if (st.residEnabled !== undefined) $('residOn').checked = !!st.residEnabled;
+    if (st.agcEnabled !== undefined) $('agcOn').checked = !!st.agcEnabled;
     if (st.profile !== undefined && st.profile !== profVal()) {
       const pick = document.querySelector('input[name=profile][value="' + st.profile + '"]');
       if (pick) pick.checked = true;
