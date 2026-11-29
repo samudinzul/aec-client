@@ -272,6 +272,11 @@ bool g_advInitDone = false;     // first-frame default apply (see DrawAudioTab)
 int  g_engineIndex = 4, g_sampleRateIndex = 0, g_filterIndex = 0;  // 4 = ENGINE_DTLN; fresh = profile 0
 int  g_profileIndex = 0;         // active profile (PROFILES[])
 bool g_minimizeToTray   = true;   // UI state; behavior controlled via checkbox
+bool g_startWithWindows  = false;  // launch on Windows boot (registry)
+bool g_autoStartFiltering = false;  // auto-click Start on launch
+// forward declarations for registry helpers (defined later)
+static void SetStartWithWindows(bool enable);
+static bool IsStartWithWindows();
 char g_statusText[128] = "Idle";
 
 GLuint g_wallpaperTex = 0;
@@ -1052,7 +1057,7 @@ void SaveSettings() {
         << 0 << "\n"  // retired: show-legacy-engines toggle
         << (g_experimentalEngines.load() ? 1 : 0) << "\n"  // experimental engines flag
        << 0 << "\n"  // retired: nuked DEC-toggle slot
-       << 13 << "\n"  // config gen (13: de-esser slot 35; 12: AGC slot 34)
+       << 14 << "\n"  // config gen (14: start-with-Windows slots 36-37; 13: de-esser)
       << 0 << "\n"  // retired: NKF WPE dereverb (kept for file alignment)
       << (int)(g_soundboardGain.load() * 100) << "\n"   // soundboard gain (%)
       << (g_monitorEnabled.load() ? 1 : 0) << "\n"      // soundboard monitor on/off
@@ -1063,7 +1068,9 @@ void SaveSettings() {
       << (int)lrintf(g_hbMix.load() * 100.0f) << "\n"   // slot 32: high-band mix (%)
       << (g_residSuppress.load() ? 1 : 0) << "\n"      // slot 33: residual echo suppression
       << (g_agcEnabled.load() ? 1 : 0) << "\n"     // slot 34: auto-gain control
-      << (g_deEsserEnabled.load() ? 1 : 0) << "\n"; // slot 35: de-esser
+      << (g_deEsserEnabled.load() ? 1 : 0) << "\n" // slot 35: de-esser
+      << (g_startWithWindows ? 1 : 0) << "\n"      // slot 36: start with Windows
+      << (g_autoStartFiltering ? 1 : 0) << "\n";    // slot 37: auto-start filtering
 }
 
 void LoadSettings() {
@@ -1192,6 +1199,19 @@ void LoadSettings() {
         if (f >> deRaw) {
             if (pgen >= 13) g_deEsserEnabled.store(deRaw != 0);
         }
+        // Slot 36: start with Windows (gen 13+).
+        int swRaw = 0;
+        if (f >> swRaw) {
+            if (pgen >= 14) {
+                g_startWithWindows = (swRaw != 0);
+                SetStartWithWindows(g_startWithWindows);
+            }
+        }
+        // Slot 37: auto-start filtering (gen 13+).
+        int asfRaw = 0;
+        if (f >> asfRaw) {
+            if (pgen >= 14) g_autoStartFiltering = (asfRaw != 0);
+        }
         // "High Quality" was cut: generation-1 indices slide down
         // (2→Discord, 3→2, 4→3, 5→4). Running engine/rate are
         // separate fields, unaffected. Anything else lands on Discord.
@@ -1310,6 +1330,9 @@ void ResetToDefaults() {
     g_residSuppress.store(true);
     g_agcEnabled.store(false);
     g_deEsserEnabled.store(false);
+    g_startWithWindows = false;
+    g_autoStartFiltering = false;
+    SetStartWithWindows(false);
     g_minimizeToTray = true;
     g_listenToSelf = false;
     g_micGain.store(1.0f);
@@ -2990,6 +3013,32 @@ void DrawAppearanceTab() {
         ImGui::TextDisabled("Right-click the tray icon to Exit the app.");
     }
 
+    ImGui::Spacing();
+    ImGui::SeparatorText("Startup");
+
+    bool sw = g_startWithWindows;
+    if (ImGui::Checkbox("Start with Windows", &sw)) {
+        g_startWithWindows = sw;
+        SetStartWithWindows(sw);
+        SaveSettings();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "Launches AEC Client automatically when Windows boots.\n"
+            "The app starts minimized to the system tray.\n"
+            "Combine with 'Auto-start filtering' for a fully hands-free setup.");
+
+    bool asf = g_autoStartFiltering;
+    if (ImGui::Checkbox("Auto-start filtering on launch", &asf)) {
+        g_autoStartFiltering = asf;
+        SaveSettings();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "Automatically clicks Start when the app launches,\n"
+            "using the last saved config. If a device is missing,\n"
+            "a tray notification is shown instead of silently failing.");
+
     // Experimental engines: NKF-AEC is hidden from the engine radio
     // by default (DTLN is the only thing most users need). Tick this
     // to show it — switching back to DTLN afterwards hides it again
@@ -3390,6 +3439,42 @@ static LONG CrashOnUnhandledException(LPEXCEPTION_POINTERS ep) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
+// ============================================================
+//  Start-with-Windows (registry)
+// ============================================================
+static void SetStartWithWindows(bool enable) {
+    HKEY hKey;
+    const char* subkey = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, subkey, 0, KEY_SET_VALUE, &hKey) != ERROR_SUCCESS)
+        return;
+    if (enable) {
+        char exePath[MAX_PATH];
+        GetModuleFileNameA(NULL, exePath, MAX_PATH);
+        // Quote the path in case it contains spaces
+        char val[MAX_PATH + 4];
+        snprintf(val, sizeof(val), "\"%s\"", exePath);
+        RegSetValueExA(hKey, "AEC Client", 0, REG_SZ,
+                       (const BYTE*)val, (DWORD)(strlen(val) + 1));
+    } else {
+        RegDeleteValueA(hKey, "AEC Client");
+    }
+    RegCloseKey(hKey);
+}
+
+static bool IsStartWithWindows() {
+    HKEY hKey;
+    const char* subkey = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, subkey, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        return false;
+    char val[512];
+    DWORD sz = sizeof(val);
+    DWORD type = 0;
+    bool found = (RegQueryValueExA(hKey, "AEC Client", NULL, &type,
+                                   (LPBYTE)val, &sz) == ERROR_SUCCESS);
+    RegCloseKey(hKey);
+    return found;
+}
+
 int main(int, char**) {
 #ifdef _WIN32
     // Anchor all relative asset paths (models/, aec_config.txt, imgui.ini,
@@ -3468,6 +3553,9 @@ int main(int, char**) {
     ScanWallpapers();
     ScanSounds();
     LoadSettings();     // loads g_minimizeToTray too
+    // Sync start-with-Windows with registry (in case it was
+    // changed externally or registry was cleared).
+    g_startWithWindows = IsStartWithWindows();
     if (g_wallpaperIndex >= (int)g_wallpaperNames.size()) g_wallpaperIndex = 0;
     LoadWallpaperByIndex(g_wallpaperIndex);
 
@@ -3476,6 +3564,31 @@ int main(int, char**) {
 
     ReinitEngine();
     EnumerateDevices();
+
+    // Auto-start filtering: if enabled, start processing automatically.
+    if (g_autoStartFiltering) {
+        StartAEC();
+        if (!g_isRunning) {
+            // Auto-start failed (e.g., device missing). Show tray
+            // notification if available.
+            if (g_minimizeToTray && g_trayIconActive) {
+                // Balloon notification
+                g_nid.uFlags |= NIF_INFO;
+                snprintf((char*)g_nid.szInfo, sizeof(g_nid.szInfo),
+                         "Auto-start failed: %s", g_statusText);
+                snprintf((char*)g_nid.szInfoTitle, sizeof(g_nid.szInfoTitle),
+                         "AEC Client");
+                g_nid.dwInfoFlags = NIIF_WARNING;
+                Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+                g_nid.uFlags &= ~NIF_INFO;
+            }
+        }
+    }
+
+    // If started with Windows, minimize to tray on launch.
+    if (g_startWithWindows && g_minimizeToTray) {
+        MinimizeToTray();
+    }
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
