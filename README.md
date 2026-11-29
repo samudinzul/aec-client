@@ -117,6 +117,8 @@ These are accepted trade-offs, not bugs. Documented here so expectations are set
 - **Soundboard** — drop `.wav` / `.mp3` / `.flac` / `.ogg` files into the `sounds/` folder and play them on top of your voice (one pad at a time; a new click takes over). A separate monitor stream lets you hear the pads locally while voice apps still get them via CABLE. A **Soundboard** tab holds the pad grid, gain, monitor device and a Stop-all.
 - **Auto-save settings** to `aec_config.txt`
 - **Single-instance protection** — launching twice brings the existing window to front
+- **Start with Windows** — auto-launch on boot, starts minimized to tray (Appearance tab)
+- **Auto-start filtering** — automatically starts processing on launch with saved config
 
 ### Weak Hardware (low CPU / low RAM)
 
@@ -353,6 +355,14 @@ The spectral (FFT) version processed 160-sample frames without overlap-add, caus
 ## Why config uses positional slots (not JSON)
 
 The config is a simple text file (`aec_config.txt`) with one value per line. Positional slots allow backward compatibility: old configs missing new slots simply don't read them (default values apply). JSON would require a parser dependency and migration logic. The text format is human-readable and debuggable.
+
+## Why start-with-Windows uses the registry (not a startup folder shortcut)
+
+The Windows Startup folder (`shell:startup`) requires creating a `.lnk` shortcut file, which is fragile (path changes, user moves the exe, shortcut breaks). The registry (`HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run`) stores the exe path directly and is the standard Windows mechanism for auto-start. It also allows the app to remove itself cleanly when the user unticks the option.
+
+## Why auto-start filtering is opt-in (not default)
+
+Auto-starting audio processing on boot is convenient but risky: if a device was unplugged, the start fails and the user might not notice. Default off ensures the user consciously enables it. When enabled, a tray notification is shown if auto-start fails, so the user knows to check devices.
 
 ---
 
