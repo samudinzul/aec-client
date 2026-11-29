@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-11-29
+
+### Added
+
+- **De-esser** (desktop + web): high-band compressor targeting
+  sibilance (5-8 kHz). Toggle in Processing section. Default off.
+  Reduces harsh "s"/"sh" sounds on bright microphones.
+- **AGC improvements**: reset on start/stop, applied to high band in
+  splice mode, measures pre-suppressor RMS (prevents undoing echo
+  suppression). Toggle in Processing section.
+- **SoftLimit knee lowered** from -3 dBFS to -6 dBFS for smoother
+  broadcast limiting.
+- **Web audio quality parity**: residual echo suppressor (time-domain),
+  AGC, de-esser, mic gain moved post-engine (was pre-AEC, amplified
+  echo). Web chain now matches desktop as closely as possible.
+
+### Changed
+
+- **Documentation overhaul**: added "why" explanations for all design
+  decisions (48 kHz vs 16 kHz, audio chain ordering, AGC/de-esser
+  defaults, GTCRN desktop-only, no code signing, Windows-only, no GPU,
+  expander thresholds, presence shelf, SoftLimit knee, residual
+  suppressor time-domain, config format, no mastering chain, Hush
+  default, WebRTC/NKF hidden).
+
+### Fixed
+
+- **AGC static gain carryover** across stop/start (reset to 1.0).
+- **AGC only normalized low band** in splice mode (high band now
+  gets the same gain).
+- **AGC compensated for residual suppressor** attenuation (now
+  measures pre-suppressor RMS).
+- **Web mic gain was pre-AEC** (amplified echo before cancellation);
+  moved post-processing to match desktop.
+
+
 ## [1.14.1] - 2026-11-04
 
 ### Fixed
