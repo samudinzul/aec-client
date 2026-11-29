@@ -104,6 +104,7 @@
   <div id="enginfo" class="hint"></div>
   <label class="chk"><input type="checkbox" id="residOn"> Residual echo suppression</label>
   <label class="chk"><input type="checkbox" id="agcOn"> Auto-gain (AGC)</label>
+  <label class="chk"><input type="checkbox" id="deesserOn"> De-esser</label>
   <div id="statusSummary" class="hint" style="color:#aab2c0;margin-top:4px;"></div>
   <div id="chainStatus" class="hint" style="color:#9fd3a8;font-weight:bold;margin-top:8px;"></div>
   <label class="chk"><input type="checkbox" id="listenOn">
@@ -259,7 +260,8 @@ function savePrefs() {
     profile: profVal(),
     experimentalEngines: $('expOn').checked,
     residEnabled: $('residOn').checked,
-    agcEnabled: $('agcOn').checked});
+    agcEnabled: $('agcOn').checked,
+    deesserEnabled: $('deesserOn').checked});
 }
 function applyEngineAvailability(engines) {
   if (engines !== undefined) window._enginesCache = engines;
@@ -314,6 +316,7 @@ function showGain() {
   savePrefs();
   $('residOn').addEventListener('change', () => { savePrefs(); });
   $('agcOn').addEventListener('change', () => { savePrefs(); });
+  $('deesserOn').addEventListener('change', () => { savePrefs(); });
   $('devhint').textContent = running
     ? 'Stop, then Start to apply the new device.'
     : '';
@@ -452,6 +455,7 @@ function connect() {
       $('listenOn').checked = !!st.listenToSelf;
     if (st.residEnabled !== undefined) $('residOn').checked = !!st.residEnabled;
     if (st.agcEnabled !== undefined) $('agcOn').checked = !!st.agcEnabled;
+    if (st.deesserEnabled !== undefined) $('deesserOn').checked = !!st.deesserEnabled;
     if (st.profile !== undefined && st.profile !== profVal()) {
       const pick = document.querySelector('input[name=profile][value="' + st.profile + '"]');
       if (pick) pick.checked = true;

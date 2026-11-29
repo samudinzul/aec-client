@@ -148,6 +148,13 @@ RESID_FLOOR = 0.2
 RESID_REF_THRESH = 50.0
 RESID_RATIO = 0.7
 
+# De-esser constants (desktop parity): high-band compressor
+# targeting sibilance (5-8 kHz). Threshold ratio 0.4.
+DEESSER_THRESHOLD = 0.4
+DEESSER_FLOOR = 0.3
+DEESSER_ATTACK = 0.1
+DEESSER_RELEASE = 0.01
+
 class Chain:
     def __init__(self, model_dir="models", num_threads=2):
         self.model_dir = model_dir
@@ -203,6 +210,8 @@ class Chain:
         self._agc_gain = 1.0
         # Residual suppressor state (desktop parity)
         self._resid_enabled = False
+        self._deesser_enabled = False
+        self._deesser_gain = 1.0
     def _hpf_reset(self):
         self._hpf_s = [0.0, 0.0, 0.0, 0.0]
         self._exp_s = {"gain": 1.0, "hang": 0, "open": True}
@@ -211,6 +220,8 @@ class Chain:
         self._agc_gain = 1.0
         # Residual suppressor state (desktop parity)
         self._resid_enabled = False
+        self._deesser_enabled = False
+        self._deesser_gain = 1.0
     def _hpf_run(self, frame_f32):
         # In-place Direct Form I over one frame (any length); mirrors
         # HpfProcess in src/main.cpp apart from float-vs-double
@@ -315,6 +326,40 @@ class Chain:
                 self._agc_gain += (desired - self._agc_gain) * AGC_RELEASE
         return (x * self._agc_gain).astype(np.float32)
 
+    def _deesser_run(self, cleaned_f32):
+        """De-esser (desktop parity): reduces sibilance (5-8 kHz).
+
+        High-band compressor: measure high-freq energy, reduce gain
+        when sibilance exceeds threshold. Smooth attack/release.
+        """
+        if not self._deesser_enabled:
+            return cleaned_f32
+        x = np.asarray(cleaned_f32, dtype=np.float32)
+        # Simple high-pass to isolate sibilance band (~4 kHz+)
+        hp_state = 0.0
+        hi_sq = 0.0
+        full_sq = 0.0
+        for v in x:
+            hp = float(v) - hp_state
+            hp_state = hp_state + 0.3 * (float(v) - hp_state)
+            hi_sq += hp * hp
+            full_sq += float(v) * float(v)
+        n = len(x) if len(x) > 0 else 1
+        hi_rms = (hi_sq / n) ** 0.5
+        full_rms = (full_sq / n) ** 0.5
+        ratio = (hi_rms / full_rms) if full_rms > 1e-9 else 0.0
+        desired = 1.0
+        if ratio > DEESSER_THRESHOLD:
+            desired = DEESSER_THRESHOLD / ratio
+            desired = max(DEESSER_FLOOR, desired)
+        if desired < self._deesser_gain:
+            self._deesser_gain += (desired - self._deesser_gain) * DEESSER_ATTACK
+        else:
+            self._deesser_gain += (desired - self._deesser_gain) * DEESSER_RELEASE
+        if self._deesser_gain < 0.99:
+            return (x * self._deesser_gain).astype(np.float32)
+        return x.astype(np.float32)
+
     @property
     def resid_enabled(self):
         return self._resid_enabled
@@ -330,6 +375,14 @@ class Chain:
     @agc_enabled.setter
     def agc_enabled(self, value):
         self._agc_enabled = bool(value)
+
+    @property
+    def deesser_enabled(self):
+        return self._deesser_enabled
+
+    @deesser_enabled.setter
+    def deesser_enabled(self, value):
+        self._deesser_enabled = bool(value)
 
     @property
     def ns_enabled(self):
@@ -481,7 +534,8 @@ class Chain:
             self.running = True
             self.frames = 0
             self._hpf_reset()
-            self._agc_gain = 1.0  # fresh filter memory every Start
+            self._agc_gain = 1.0
+            self._deesser_gain = 1.0  # fresh filter memory every Start
             # NS broken is fail-open (pre-existing contract):
             # start succeeds, the error rides along for the UI.
             # The error reported is the ACTIVE backend's: a hush pick
@@ -567,6 +621,9 @@ class Chain:
             # AGC (desktop parity): normalize to -18 dBFS.
             if getattr(self, '_agc_enabled', False):
                 fh = self._agc_run(fh)
+            # De-esser (desktop parity): reduce sibilance.
+            if self._deesser_enabled:
+                fh = self._deesser_run(fh)
             # Mic gain applied post-processing (desktop parity).
             if self.mic_gain != 1.0:
                 fh = np.clip(fh * self.mic_gain, -1.0, 1.0)

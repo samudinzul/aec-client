@@ -150,6 +150,7 @@ class WebImGuiUI {
             '<label class="chkline"><input type="checkbox" id="ig-listen">Listen to myself</label>' +
             '<label class="chkline"><input type="checkbox" id="ig-resid">Residual echo suppression</label>' +
             '<label class="chkline"><input type="checkbox" id="ig-agc">Auto-gain (AGC)</label>' +
+            '<label class="chkline"><input type="checkbox" id="ig-deesser">De-esser</label>' +
             '<div style="margin:4px 0"><button id="ig-resetBtn" type="button" class="button button-secondary" style="width:auto;padding:4px 12px;font-size:13px">Reset to defaults</button></div>' +
             '<div class="hint">Hear yourself through your speakers instead of sending to voice apps — for testing. ' +
             'Applies after Stop -&gt; Start; the Output row above picks the destination in both modes.</div>';
@@ -361,6 +362,7 @@ class WebImGuiUI {
         this.el.listen = q('ig-listen');
         this.el.resid = q('ig-resid');
         this.el.agc = q('ig-agc');
+        this.el.deesser = q('ig-deesser');
         this.el.rowOut = q('ig-rowOut');
         this.el.profile = q('ig-profile');
         this.el.exp = q('ig-exp');
@@ -422,6 +424,7 @@ class WebImGuiUI {
         });
         this.el.resid.addEventListener('change', () => this.savePrefs());
         this.el.agc.addEventListener('change', () => this.savePrefs());
+        this.el.deesser.addEventListener('change', () => this.savePrefs());
         this.el.gain.addEventListener('input', () => { this.showGain(); this.queueSavePrefs(); });
         this.el.tray.addEventListener('change', () => this.savePrefs());
         this.el.start.addEventListener('click', () => this.toggleStart());
@@ -634,6 +637,7 @@ class WebImGuiUI {
             listenToSelf: this.el.listen.checked,
             residEnabled: this.el.resid.checked,
             agcEnabled: this.el.agc.checked,
+            deesserEnabled: this.el.deesser.checked,
             profile: this.profVal(),
             experimentalEngines: this.el.exp.checked,
             soundboardGain: (+this.el.sbGain.value) / 100,
@@ -1127,6 +1131,8 @@ class WebImGuiUI {
                 this.el.resid.checked = !!st.residEnabled;
             if (st.agcEnabled !== undefined && document.activeElement !== this.el.agc)
                 this.el.agc.checked = !!st.agcEnabled;
+            if (st.deesserEnabled !== undefined && document.activeElement !== this.el.deesser)
+                this.el.deesser.checked = !!st.deesserEnabled;
             // Radios can't be "open" (no dropdown to disturb), so the
             // server value applies directly — no activeElement guard.
             if (st.profile !== undefined && st.profile !== this.profVal()) {

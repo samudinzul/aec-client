@@ -196,7 +196,7 @@ def rms(x: np.ndarray) -> float:
 # then a hard clamp as last-resort safety. Vectorized over the whole
 # frame (one np.tanh call) — same cost as the np.clip it replaces,
 # so there is no CPU regression vs the hard-clip web build.
-_KNEE = np.float32(0.7079)          # -3 dBFS, same constant as the C++ side
+_KNEE = np.float32(0.5012)          # -6 dBFS, same constant as the C++ side (more compression for broadcast)
 _KNEE_COMP = np.float32(1.0) - _KNEE
 
 

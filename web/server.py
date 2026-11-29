@@ -136,6 +136,7 @@ def state():
         st["deviceLostMsg"] = ""
     st["residEnabled"] = bool(getattr(chain, "resid_enabled", False))
     st["agcEnabled"] = bool(getattr(chain, "agc_enabled", False))
+    st["deesserEnabled"] = bool(getattr(chain, "deesser_enabled", False))
     return st
 
 
@@ -229,6 +230,9 @@ def set_prefs(body: dict):
     if "agcEnabled" in body:
         prefs["agcEnabled"] = bool(body["agcEnabled"])
         chain.agc_enabled = prefs["agcEnabled"]
+    if "deesserEnabled" in body:
+        prefs["deesserEnabled"] = bool(body["deesserEnabled"])
+        chain.deesser_enabled = prefs["deesserEnabled"]
     if "profile" in body:
         # Desktop parity: experimental engines (NKF-AEC) are hidden AND
         # the selection falls back to DTLN without the flag (so a stale
