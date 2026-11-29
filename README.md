@@ -251,6 +251,55 @@ Settings save automatically. Only one copy runs at a time (reopening focuses the
 
 ---
 
+## Why desktop has 48 kHz, web only 16 kHz
+
+The two builds differ in sample rate for fundamental technical reasons, not by choice.
+
+**Desktop (48 kHz via high-band splice):**
+- All neural engines (DTLN, NKF, GTCRN, Hush) are trained at 16 kHz — they can't run at 48 kHz.
+- WebRTC AEC3 supports 48 kHz natively, but the NS backends don't.
+- The high-band splice solves this: capture mic at 48 kHz, run the 16 kHz engine on the low band (0–8 kHz, where echo cancellation matters), then splice the real 8–24 kHz mic band back on at 48 kHz output. Real highs, not synthesized.
+- This requires C++ (miniaudio for 48 kHz capture, ONNX Runtime / TFLite for inference, 193-tap FIR resampler, STFT high-band NS). Pure Python can't do this at acceptable CPU cost.
+
+**Web (16 kHz only, frozen):**
+- Pure Python with no compiled extensions — no C++ runtime, no ONNX, no TFLite.
+- The neural models (DTLN) run via LiteRT (TensorFlow Lite Python bindings), which is 10–50× slower than C++.
+- 48 kHz splice (STFT, 3× resampling, VAD gating) would overload a Python pump thread.
+- The web build's purpose is "zero VirusTotal detections" — adding compiled binaries or heavy DSP would compromise that.
+- 16 kHz is sufficient for voice intelligibility (all speech energy is below 8 kHz). The splice restores "air" (8–24 kHz) but isn't essential.
+
+**Design decision:** Desktop is the quality path (48 kHz splice, GTCRN, de-esser, AGC). Web is the zero-flag fallback (16 kHz, basic chain). This split is permanent — the web build will not track desktop features.
+
+## Why the audio chain is ordered AEC → NS → HPF → Expander → Presence → Suppressor → AGC → Limiter
+
+Each stage depends on the output of the previous one:
+
+1. **AEC first** — the canceller needs the raw mic correlated with the speaker reference. Running NS first would distort the mic and break echo cancellation.
+2. **NS second** — noise suppression models are trained on echo-cancelled speech. Feeding them AEC output is their intended input.
+3. **HPF (80 Hz)** — strips hum/rumble/DC that AEC and NS leave behind.
+4. **Expander** — gentle downward expansion to push noise floor down between words. After HPF so it measures the cleaned signal.
+5. **Presence shelf (+4 dB @ 5 kHz)** — lifts consonant clarity. After expander so it doesn't fight the gate.
+6. **De-esser** — reduces sibilance boosted by the presence shelf. After shelf, before output.
+7. **Residual suppressor** — time-domain attenuation when echo dominates. After NS, before AGC, so AGC doesn't undo the suppression.
+8. **AGC** — normalizes output level. After suppressor (measures pre-suppressor RMS to avoid compensating). Before limiter.
+9. **Soft limiter (-6 dBFS knee)** — prevents clipping. Last stage before output.
+
+This order is the industry standard (WebRTC, Teams, Zoom all use AEC → NS → post-processing). Changing it would degrade quality.
+
+## Why high-band splice uses time-domain VAD, not spectral
+
+The high-band NS uses a proper STFT (50% overlap, Hann window, overlap-add) and works cleanly. The residual suppressor originally used a naive per-frame FFT (no overlap-add) and caused crackling. The lesson: spectral processing is fine when done with proper OLA; naive per-frame FFT creates frame-boundary artifacts.
+
+## Why AGC defaults to off
+
+AGC can pump (audible gain changes) and amplify noise when you're not speaking. It also fights with OBS's own AGC. Default off lets users opt in when they need consistent volume for streaming. Default on would surprise users with unnatural voice.
+
+## Why de-esser defaults to off
+
+De-essing is taste-dependent and mic-dependent. USB condensers need it; dynamic mics don't. Default off avoids over-processing for users who don't need it.
+
+---
+
 ## Technical Stack
 
 Desktop: C++17 + Dear ImGui + miniaudio, built with MinGW-w64 GCC / CMake / Ninja on MSYS2 UCRT64. Web UI: Python (FastAPI + LiteRT + pyaudiowpatch + NumPy). Engines: WebRTC AEC3 (Google), NKF-AEC ([William1617/REAL_TIME_NKF_AEC](https://github.com/William1617/REAL_TIME_NKF_AEC)), DTLN-AEC + DTLN-NS ([breizhn/DTLN-aec](https://github.com/breizhn/DTLN-aec)), Hush ([pulp-vision/Hush](https://github.com/pulp-vision/Hush)), GTCRN ([Xiaobin-Rong/gtcrn](https://github.com/Xiaobin-Rong/gtcrn)). Full credits in [Credits](#credits) and `LICENSES/THIRD-PARTY.txt`.

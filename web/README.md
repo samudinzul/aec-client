@@ -10,8 +10,12 @@ nothing for antivirus heuristics to flag.
 > DTLN-AEC / WebRTC AEC3 / NKF-AEC chain with DTLN-NS or Hush.
 > It does **not** have GTCRN, the 48 kHz high-band splice,
 > automatic 48 kHz output. For the best sound
-> quality, use the desktop app (v1.14.0 or newer). Maintenance
+> quality, use the desktop app (v1.14.1 or newer). Maintenance
 > here is limited to security, compatibility, and release fixes.
+>
+> Recent audio improvements (v1.14.1): residual echo suppressor,
+> auto-gain (AGC), and mic gain applied post-processing (matching
+> desktop behavior).
 
 ## What you need first
 
