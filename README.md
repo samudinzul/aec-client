@@ -369,7 +369,11 @@ Auto-starting audio processing on boot is convenient but risky: if a device was 
 
 ## Technical Stack
 
-Desktop: C++17 + Dear ImGui + miniaudio, built with MinGW-w64 GCC / CMake / Ninja on MSYS2 UCRT64. Web UI: Python (FastAPI + LiteRT + pyaudiowpatch + NumPy). Engines: WebRTC AEC3 (Google), NKF-AEC ([William1617/REAL_TIME_NKF_AEC](https://github.com/William1617/REAL_TIME_NKF_AEC)), DTLN-AEC + DTLN-NS ([breizhn/DTLN-aec](https://github.com/breizhn/DTLN-aec)), Hush ([pulp-vision/Hush](https://github.com/pulp-vision/Hush)), GTCRN ([Xiaobin-Rong/gtcrn](https://github.com/Xiaobin-Rong/gtcrn)). Full credits in [Credits](#credits) and `LICENSES/THIRD-PARTY.txt`.
+Desktop: C++17 + Dear ImGui + miniaudio, built with MinGW-w64 GCC / CMake / Ninja on MSYS2 UCRT64.
+
+Web UI: Python (FastAPI + LiteRT + pyaudiowpatch + NumPy).
+
+Engines: WebRTC AEC3 (Google), NKF-AEC ([William1617/REAL_TIME_NKF_AEC](https://github.com/William1617/REAL_TIME_NKF_AEC)), DTLN-AEC + DTLN-NS ([breizhn/DTLN-aec](https://github.com/breizhn/DTLN-aec)), Hush ([pulp-vision/Hush](https://github.com/pulp-vision/Hush)), GTCRN ([Xiaobin-Rong/gtcrn](https://github.com/Xiaobin-Rong/gtcrn)). Full credits in [Credits](#credits) and `LICENSES/THIRD-PARTY.txt`.
 
 ---
 
