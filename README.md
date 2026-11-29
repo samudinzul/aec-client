@@ -294,6 +294,18 @@ The high-band NS uses a proper STFT (50% overlap, Hann window, overlap-add) and 
 
 AGC can pump (audible gain changes) and amplify noise when you're not speaking. It also fights with OBS's own AGC. Default off lets users opt in when they need consistent volume for streaming. Default on would surprise users with unnatural voice.
 
+## Why GTCRN is desktop-only, not on web
+
+GTCRN (Gated Temporal Convolutional Recurrent Network) is a neural noise suppressor that runs via ONNX Runtime. It is desktop-only for three reasons:
+
+1. **Runtime dependency** — GTCRN needs ONNX Runtime (`onnxruntime.dll` / `libonnxruntime.so`), a ~16 MB native library. The web build's entire value proposition is "zero compiled binaries, zero VirusTotal detections." Adding ONNX Runtime would reintroduce the exact antivirus-flagging risk the web build exists to avoid.
+
+2. **CPU cost** — GTCRN is heavier than DTLN-NS (more parameters, more compute). On the desktop (C++), it runs in ~2 ms per 10 ms frame. In pure Python via `onnxruntime` Python bindings, the same model takes 10–30 ms per frame — too slow for real-time 16 kHz audio without dropouts.
+
+3. **Web already has Hush** — the web build ships DTLN-NS (default) and Hush (user-supplied). GTCRN's improvement over DTLN-NS is marginal for typical voice chat (mainly better keyboard-click suppression). The desktop gets GTCRN because it can afford the runtime; the web build's Hush covers the same use case (clicks + talkers) for users who install it.
+
+**Design decision:** GTCRN is a desktop-only NS backend. The web build's NS backends are Off / DTLN-NS / Hush. This is permanent — GTCRN will not be ported to the web build.
+
 ## Why de-esser defaults to off
 
 De-essing is taste-dependent and mic-dependent. USB condensers need it; dynamic mics don't. Default off avoids over-processing for users who don't need it.

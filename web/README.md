@@ -13,6 +13,11 @@ nothing for antivirus heuristics to flag.
 > quality, use the desktop app (v1.14.1 or newer). Maintenance
 > here is limited to security, compatibility, and release fixes.
 >
+> **Why no GTCRN on web:** GTCRN needs ONNX Runtime (a ~16 MB
+> native library) which would reintroduce antivirus-flagging risk
+> and run 10-30x slower in Python. The web build already ships
+> Hush for click/talker suppression — same use case, user-supplied.
+>
 > Recent audio improvements (v1.14.1): residual echo suppressor,
 > auto-gain (AGC), and mic gain applied post-processing (matching
 > desktop behavior).
