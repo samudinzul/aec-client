@@ -310,6 +310,50 @@ GTCRN (Gated Temporal Convolutional Recurrent Network) is a neural noise suppres
 
 De-essing is taste-dependent and mic-dependent. USB condensers need it; dynamic mics don't. Default off avoids over-processing for users who don't need it.
 
+## Why no mastering chain (EQ, compressor, auto-gain) by default
+
+The app is designed for "natural voice" — cancel echo, suppress noise, ship a clean signal. A mastering chain (EQ, compressor, auto-gain) would "produce" the voice, which conflicts with Discord's own processing (Studio/Voice Isolation). Double-processing causes artifacts. AGC and de-esser are available as opt-in toggles for users who want them (e.g., for OBS streaming), but they default off to preserve naturalness.
+
+## Why Hush is the default NS backend (not GTCRN)
+
+Hush (weya_nc library) provides the best balance of noise suppression quality and CPU cost for typical voice chat. GTCRN is slightly better on keyboard clicks but heavier. DTLN-NS is cheapest but only handles steady hiss. Hush covers the most common use case (talkers + clicks) at moderate CPU. Users who need maximum click suppression can switch to GTCRN.
+
+## Why WebRTC AEC3 and NKF-AEC are hidden by default
+
+Most users only need one echo canceller. DTLN-AEC 128 is the default because it handles both echo and reverb well. Showing all four engines (DTLN, WebRTC AEC3, NKF, Off) overwhelms casual users. The "Show other AEC engines" toggle reveals WebRTC AEC3 (for users who prefer Chrome's canceller) and NKF-AEC (for weak CPUs). Off is always visible for users who want denoise-only.
+
+## Why no code signing
+
+Code signing requires a paid certificate ($200–400/year) or SignPath Foundation (free for OSS, but requires a public repo + release process). The app is built from public source — users can audit and rebuild. The web build exists as a zero-flag alternative for users who can't or won't run unsigned binaries. This is a deliberate trade-off: transparency over convenience.
+
+## Why Windows-only
+
+The app depends on Windows-specific APIs: VB-CABLE (virtual audio cable), miniaudio's WASAPI backend, WebRTC AEC3's Windows build, and the NS libraries' Windows DLLs. Porting to macOS/Linux would require replacing VB-CABLE with BlackHole/Soundflower, rewriting the audio backend, and rebuilding all native libraries. No macOS/Linux port is planned.
+
+## Why no GPU acceleration
+
+The neural models (DTLN, NKF, GTCRN) are small enough to run on CPU in real time. GPU inference would add latency (CPU→GPU→CPU transfer) and require CUDA/OpenCL/DirectML dependencies, increasing binary size and breaking the "zero compiled binaries" web build. CPU-only keeps the app simple and portable.
+
+## Why the expander uses fixed thresholds (100/150 RMS)
+
+An adaptive noise floor would chase sustained energy and mute held vowels. Fixed thresholds with hysteresis (open above 150, close below 100, 200 ms hangover) provide predictable behavior: voice opens the gate, silence closes it, and the hangover prevents chopping. Adaptive thresholds would be more "correct" but less predictable.
+
+## Why the presence shelf is +4 dB at 5 kHz
+
+5 kHz is where consonant clarity lives (s, t, k, p sounds). A +4 dB shelf at 5 kHz lifts these without touching the low-frequency body of the voice (below 1 kHz). Higher gain would cause harshness; lower gain wouldn't be noticeable. The shelf is after the expander so it doesn't fight the gate.
+
+## Why SoftLimit knee is -6 dBFS
+
+A -3 dBFS knee (previous value) only compressed signals above 70% of full scale — too late to prevent clipping on peaks. -6 dBFS (50% of full scale) starts compressing earlier, giving smoother limiting. Combined with the tanh curve, this sounds more "produced" without the square-wave distortion of a hard clip at 0 dBFS.
+
+## Why residual suppressor is time-domain, not spectral
+
+The spectral (FFT) version processed 160-sample frames without overlap-add, causing frame-boundary crackling. The time-domain version uses instantaneous RMS comparison — smooth, no artifacts, but less effective on echo. Trade-off: clean audio over maximum echo removal. The high-band NS uses spectral processing with proper OLA (50% overlap, Hann window) and works cleanly — the lesson is "spectral is fine with proper OLA, broken without it."
+
+## Why config uses positional slots (not JSON)
+
+The config is a simple text file (`aec_config.txt`) with one value per line. Positional slots allow backward compatibility: old configs missing new slots simply don't read them (default values apply). JSON would require a parser dependency and migration logic. The text format is human-readable and debuggable.
+
 ---
 
 ## Technical Stack
