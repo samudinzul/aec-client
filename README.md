@@ -28,6 +28,7 @@
 - [Profile Comparison](#profile-comparison)
 - [Runtime Dependencies](#runtime-dependencies)
 - [Architecture](#architecture)
+- [Why? (design decisions)](#why-desktop-has-48-khz-web-only-16-khz)
 - [Technical Stack](#technical-stack)
 - [About the Neural Engines](#about-the-neural-engines)
 - [Building from Source](#building-from-source)
