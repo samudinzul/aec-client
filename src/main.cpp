@@ -1084,13 +1084,6 @@ void LoadSettings() {
           >> wpeRaw >> mg >> og) {
         g_micGain.store(mg / 100.0f);
         g_outputGain.store(1.0f);  // single visible level: output stage fixed
-        // Rates are {16000, 48000}: old index 1 (32 kHz, removed) and any
-        // out-of-range index land on 48 kHz — no stranded configs.
-        if (g_sampleRateIndex == 0) { g_sampleRate.store(16000); }
-        else { g_sampleRateIndex = 1; g_sampleRate.store(48000); }
-        // Retired engine 3 (old LocalVQE code): remap to the default
-        // (DTLN) so old configs never point at a deleted engine. Value
-        // 0 used to be SpeexDSP (retired long ago) and now means Off.
         if (g_engineIndex == 3) {
             g_engineIndex = ENGINE_DTLN;
             g_sampleRateIndex = 0;
@@ -2661,15 +2654,13 @@ void DrawEngineSection() {
             "Turn off if your voice sounds muffled or if OBS has its own\n"
             "de-esser enabled.");
 
-    // (Echo delay slider removed: time-domain suppressor uses
-    // instantaneous RMS, no delay alignment needed.)
+        NkfState ns;
 
+        NkfGetState(g_engine.nkf, &ns);
+        ImGui::Spacing();
     // NKF run-state telemetry: how the delay-compensation lock and the
     // self-monitor loop policy are doing while running.
     if (g_isRunning && g_engine.type == ENGINE_NKF && g_engine.nkf) {
-        NkfState ns;
-        NkfGetState(g_engine.nkf, &ns);
-        ImGui::Spacing();
         char nkfLine[96];
         if (ns.giveUp)
             snprintf(nkfLine, sizeof nkfLine, "NKF: failed open (guard)");
