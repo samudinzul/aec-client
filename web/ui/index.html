@@ -227,7 +227,15 @@ async function loadDevices() {
     applyDevicePrefs();
     const playNames = (d.playback || []).map((x) => x.name).join('\n');
     const cw = $('cablewarn');
-    if (cw) cw.style.display = /CABLE/i.test(playNames) ? 'none' : 'block';
+    if (cw) {
+      // Server-side cable detection is authoritative; the name regex
+      // is only a fallback for older payloads. Never warn on a failed
+      // or empty scan (avoids a false positive on first run).
+      const hasCable = (d.hasCable === true) || /CABLE/i.test(playNames);
+      const scanOk = !(d.errors && (d.errors.audio || d.errors.loopback)) &&
+        (d.playback || []).length > 0;
+      cw.style.display = (scanOk && !hasCable) ? 'block' : 'none';
+    }
     saveDevicePrefs();
   } catch (e) {
     $('err').textContent = 'devices: could not reach server (' + e.message + ')';

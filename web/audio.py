@@ -265,7 +265,7 @@ def list_devices():
     error string, so enumeration failure can't blank the UI.
     """
     out = {"capture": [], "loopback": [], "playback": [],
-           "defaults": {}, "errors": {}}
+           "defaults": {}, "errors": {}, "hasCable": False}
     if pa_patch is None:
         out["errors"]["audio"] = "pyaudiowpatch is not installed"
         return out
@@ -337,6 +337,7 @@ def list_devices():
             out["capture"] = _dedupe(cap, pa)
             out["loopback"] = _dedupe(ref, pa)
             out["playback"] = _dedupe(play, pa)
+            out["hasCable"] = _find_cable_input(out["playback"]) is not None
 
             # Windows system default input, snapped onto the
             # filtered mic list (main.cpp FindSystemDefaultIndex).

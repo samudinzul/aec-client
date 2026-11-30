@@ -770,7 +770,10 @@ class WebImGuiUI {
             this.setDot(this.el.dotRef, (d.loopback || []).length > 0);
             this.setDot(this.el.dotOut, (d.playback || []).length > 0);
             const names = (d.playback || []).map((x) => x.name).join('\n');
-            this.el.cablewarn.hidden = /CABLE/i.test(names);
+            const hasCable = (d.hasCable === true) || /CABLE/i.test(names);
+            const scanOk = !(d.errors && (d.errors.audio || d.errors.loopback)) &&
+                (d.playback || []).length > 0;
+            this.el.cablewarn.hidden = !(scanOk && !hasCable);
             // Monitor device dropdown: follow-your-speakers + playback list.
             const md = this.el.monDev;
             md.innerHTML = '';
