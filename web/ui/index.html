@@ -494,7 +494,7 @@ document.querySelectorAll('.tab').forEach(b =>
     document.querySelectorAll('.tab').forEach(x =>
       x.classList.toggle('active', x === b));
     document.querySelectorAll('.tabpanel').forEach(p =>
-      p.hidden = p.id !== 'tab-' + b.dataset.tab);
+      p.hidden = p.id === 'tab-' + b.dataset.tab);
   }));
 
 connect();
