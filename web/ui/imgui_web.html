@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>AEC Client - Web UI (Dear ImGui)</title>
+    <title>AEC Client - Web UI</title>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <link rel="stylesheet" href="/static/imgui_web.css">
 </head>
@@ -14,215 +14,39 @@
             <p>Please wait while the UI initializes...</p>
         </div>
     </div>
+    <div id="boot-err" style="display:none; position:fixed; left:50%; top:12px; transform:translateX(-50%); max-width:640px; background:#3a1d1d; color:#ffd9d9; border:1px solid #c04545; border-radius:8px; padding:10px 14px; font:13px system-ui,sans-serif; z-index:2000;"></div>
 
-    <div class="tabs">
-      <button class="tab active" data-tab="audio">Audio</button>
-      <button class="tab" data-tab="appearance">Appearance</button>
-      <button class="tab" data-tab="about">About</button>
-    </div>
-
-    <div id="tab-audio" class="tabpanel">
-        <div class="card">
-          <div class="row">
-            <div><label>Profile</label><div id="profile" role="radiogroup" aria-label="Echo engine" title="Echo engine — same profiles as the desktop app"></div></div>
-            <div class="devhead"><span>Devices</span><button id="rescan" class="mini">Rescan</button></div>
-            <label>Microphone</label>
-            <select id="mic" title="The mic you speak into"></select>
-            <label>Microphone level — <span id="gainVal">100%</span></label>
-            <input type="range" id="micGain" min="0" max="200" step="1" value="100" title="Microphone preamp gain, applied before echo cancellation" style="width:100%">
-            <div class="hint">Amplifies quiet microphones before processing (0–200%, live). Boosting also amplifies background noise — watch the Mic in meter for clipping.</div>
-            <label>Speaker Reference (system audio loopback)</label>
-            <select id="ref" title="The speakers whose sound gets removed from your mic"></select>
-            <label>Output</label>
-            <select id="out" title="Where your cleaned voice goes. CABLE Input is picked automatically"></select>
-            <div class="hint">Output routes to a virtual cable — in Discord pick <b>CABLE Output</b> as input. Install VB-CABLE if it is missing from the list (Windows lists only enabled devices).</div>
-            <div id="cablewarn" class="warn" hidden>VB-CABLE not found — install VB-CABLE and enable CABLE Input, then hit Refresh.</div>
-            <div id="devhint" class="hint" style="color:#ffd75e"></div>
-            <div>Noise suppression:</div>
-            <label class="chkline"><input type="radio" name="nsBackend" id="nsOff" value="off">Off</label>
-            <label class="chkline"><input type="radio" name="nsBackend" id="nsDtln" value="dtln" checked>DTLN-NS (default)</label>
-            <label class="chkline"><input type="radio" name="nsBackend" id="nsHush" value="hush">Hush</label>
-            <div class="hint">Off: lowest CPU · DTLN-NS: general hiss · Hush: clicks + talkers.</div>
-            <div id="nsHushHint" class="hidden">Hush needs onnxruntime (engines pack) or the weya_nc library (see web/README.md).</div>
-            <div id="enginfo" class="hint"></div>
-            <label class="chkline"><input type="checkbox" id="residOn"> Residual echo suppression</label>
-            <label class="chkline"><input type="checkbox" id="agcOn"> Auto-gain (AGC)</label>
-            <label class="chkline"><input type="checkbox" id="deesserOn"> De-esser</label>
-            <div id="statusSummary" class="hint" style="color:#aab2c0;margin-top:4px;"></div>
-            <div id="chainStatus" class="hint" style="color:#9fd3a8;font-weight:bold;margin-top:8px;"></div>
-            <label class="chkline"><input type="checkbox" id="listenOn"> Listen to myself — hear your cleaned voice through your speakers</label>
-            <div class="hint">For testing: routes the output to your speakers instead of the voice app. Applies after Stop -> Start.</div>
-            <button id="startBtn">Start</button>
-            <div id="status">Stopped.</div>
-            <div id="err"></div>
-        </div>
-        <div class="card">
-          <div class="row">
-            <div><label>Mic in</label><canvas id="mIn" width="280" height="64"></canvas></div>
-            <div><label>Clean out (what Discord hears)</label><canvas id="mOut" width="280" height="64"></canvas></div>
-          </div>
-          <div class="hint">Meters update ~30 Hz over WebSocket. Output routes to the virtual cable; nothing here is signed or scanned — this page is served by a plain Python script on your own machine.</div>
-        </div>
-    </div>
-    <div class="card">
-      <div class="row">
-        <div><label>Mic in</label><canvas id="mIn" width="280" height="64"></canvas></div>
-        <div><label>Clean out (what Discord hears)</label><canvas id="mOut" width="280" height="64"></canvas></div>
-      </div>
-    </div>
-  </div>
-
-<script>
-const $ = id => document.getElementById(id);
-const api = (m, p, b) => fetch(p, {method: m,
-  headers: b ? {'Content-Type': 'application/json'} : undefined,
-  body: b ? JSON.stringify(b) : undefined}).then(r => r.json());
-let running = false;
-
-async function loadDevices() {
-  ['mic', 'ref', 'out'].forEach(id => {
-    const s = $(id);
-    s.innerHTML = '';
-    const o = document.createElement('option');
-    o.textContent = 'Scanning…';
-    s.appendChild(o);
-  });
-  try {
-    const d = await api('GET', '/api/devices');
-    if (!d || !Array.isArray(d.capture)) throw new Error('bad device payload');
-    if (d.errors && (d.errors.audio || d.errors.loopback))
-      $('err').textContent = ['devices:',
-        d.errors.audio || '', d.errors.loopback || ''].join(' ').trim();
-    const prevText = id => { const s = $(id);
-      return s.selectedIndex >= 0 ? s.options[s.selectedIndex].text : ''; };
-    const pm = prevText('mic'), pr = prevText('ref'), po = prevText('out');
-    const fill = (sel, list, defIdx, prev) => {
-      const s = $(sel); s.innerHTML = '';
-      (list || []).forEach(x => {
-        const o = document.createElement('option');
-        o.value = x.index; o.textContent = x.name; s.appendChild(o);
-      });
-      let at = (list || []).findIndex(x => x.name === prev);
-      if (at < 0) at = (list || []).findIndex(x => x.index === defIdx);
-      if (at < 0) at = 0;
-      if ((list || []).length) s.selectedIndex = at;
-    };
-    fill('mic', d.capture, d.defaults && d.defaults.mic, pm);
-    fill('ref', d.loopback, d.defaults && d.defaults.ref, pr);
-    fill('out', d.playback, d.defaults && d.defaults.out, po);
-    const playNames = (d.playback || []).map((x) => x.name).join('\n');
-    const cw = $('cablewarn');
-    if (cw) cw.style.display = /CABLE/i.test(playNames) ? 'none' : 'block';
-    savePrefs();
-  } catch (e) {
-    $('err').textContent = 'devices: could not reach server (' + e.message + ')';
-  }
-}
-const pct2gain = pct => Math.min(4.0, Math.max(0.1, pct / 100));
-const gain2pct = g => Math.min(200, Math.max(0, Math.round(g * 100)));
-const prefVal = id => { const v = $(id).value; return v === '' ? null : +v; };
-const nsBackend = () => (document.querySelector('input[name="nsBackend"]:checked') || {}).value || 'dtln';
-function setNsBackend(v) {
-  const r = document.querySelector('input[name="nsBackend"][value="' + v + '"]');
-  if (r) r.checked = true;
-}
-function showNsHint(st) {
-  const missing = st && st.nsBackends && st.nsBackends.hush === false;
-  $('nsHushHint').hidden = !missing;
-  $('nsHush').disabled = !!missing;
-}
-function profVal() {
-  const c = document.querySelector('input[name=profile]:checked');
-  return c ? +c.value : 0;
-}
-function savePrefs() {
-  api('POST', '/api/prefs', {mic: prefVal('mic'),
-    ref: prefVal('ref'), out: prefVal('out'),
-    nsBackend: nsBackend(),
-    nsEnabled: nsBackend() !== 'off',
-    micGain: Math.min(4.0, Math.max(0.1, (+this.el.gain.value) / 100)),
-    trayEnabled: this.el.tray.checked,
-    listenToSelf: this.el.listen.checked,
-    profile: this.profVal(),
-    experimentalEngines: this.el.exp.checked,
-    soundboardGain: (+this.el.sbGain.value) / 100,
-    monitorEnabled: this.el.monOn.checked,
-    monitorGain: (+this.el.monGain.value) / 100,
-    monitorDevice: +this.el.monDev.value === -1 ? null : +this.el.monDev.value,
-    residEnabled: this.el.resid.checked,
-    agcEnabled: this.el.agc.checked,
-    deesserEnabled: this.el.deesser.checked,
-    profile: this.profVal(),
-    experimentalEngines: this.el.exp.checked,
-    soundboardGain: (+this.el.sbGain.value) / 100,
-    monitorEnabled: this.el.monOn.checked,
-    monitorGain: (+this.el.monGain.value) / 100,
-    // -1 = "Your speakers (follow)", the server's default
-    monitorDevice: +this.el.monDev.value === -1 ? null : +this.el.monDev.value,
-  }).catch(() => {});
-}
-// ... remaining bindings omitted for brevity ...
-
-async function connect() {
-  ws = new WebSocket(`ws://${location.host}/ws`);
-  ws.onopen = () => { wsRetry = 0; loadDevices(); };
-  ws.onclose = () => {
-    setRunning(false, {});
-    $('status').textContent = 'Server disconnected — retrying…';
-    setTimeout(connect, Math.min(5000, 500 * 2 ** wsRetry++));
-  };
-  ws.onmessage = ev => {
-    const st = JSON.parse(ev.data);
-    if (st.running !== running) setRunning(st.running, st);
-    if (st.nsBackend !== undefined && st.nsBackend !== nsBackend())
-      setNsBackend(st.nsBackend);
-    if (st.listenToSelf !== undefined && !!st.listenToSelf !== $('listenOn').checked)
-      $('listenOn').checked = !!st.listenToSelf;
-    if (st.residEnabled !== undefined) $('residOn').checked = !!st.residEnabled;
-    if (st.agcEnabled !== undefined) $('agcOn').checked = !!st.agcEnabled;
-    if (st.deesserEnabled !== undefined) $('deesserOn').checked = !!st.deesserEnabled;
-    if (st.profile !== undefined && st.profile !== profVal()) {
-      const pick = document.querySelector('input[name=profile][value="' + st.profile + '"]');
-      if (pick) pick.checked = true;
-    }
-    if (st.experimentalEngines !== undefined)
-      $('expOn').checked = !!st.experimentalEngines;
-    applyEngineAvailability(st.engines);
-    showEngineInfo(st);
-
-    if (st.micGain !== undefined && gain2pct(+st.micGain) !== +$('micGain').value) {
-      $('micGain').value = gain2pct(+st.micGain);
-      showGain();
-    }
-    const cs = $('chainStatus');
-    if (cs) cs.textContent = st.running
-      ? `Signal flow: Mic → ${st.engine || 'DTLN-AEC'} → ` +
-        (st.nsBackend === 'hush' ? 'Hush' : 'DTLN-NS') +
-        ' → 16 kHz`;
-    const ss = $('statusSummary');
-    if (ss) ss.textContent = st.running ? '' :
-      `Ready: ${st.engine || 'DTLN-AEC 128'} → ${st.nsBackend === 'hush' ? 'Hush' : (st.nsBackend === 'dtln' ? 'DTLN-NS' : 'Off')} → 16 kHz`;
-    if (!st.running) return;
-    meter('mIn', st.inRms || 0);
-    meter('mOut', st.outRms || 0);
-    $('status').textContent =
-      `Running (16000 Hz, ${st.chain || 'DTLN-AEC'})` +
-      (st.ns.backend ? '' : ' · NS off') +
-      (st.ns.dropped ? ` · ring drops ${st.ns.dropped}` : '');
-    if (st.deviceLost && st.deviceLostMsg) $('err').textContent = st.deviceLostMsg + ' — click Rescan.';
-    else if (st.error || st.ns.error) $('err').textContent = st.error || st.ns.error;
-  };
-}
-document.querySelectorAll('.tab').forEach(b =>
-  b.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach(x =>
-      x.classList.toggle('active', x === b));
-    document.querySelectorAll('.tabpanel').forEach(p =>
-      p.hidden = p.id !== 'tab-' + b.dataset.tab);
-  }));
-
-connect();
-loadDevices();
-</script>
+    <script src="/static/imgui_web.js"></script>
+    <script>
+        function showBootErr(msg) {
+            var el = document.getElementById('boot-err');
+            el.style.display = 'block';
+            el.textContent = msg;
+        }
+        window.addEventListener('error', function (e) {
+            // Surface real JS errors (file/line/message), not "undefined".
+            var detail = (e && e.message) || (e && e.error && e.error.message) || 'unknown error';
+            var where = (e && e.filename) ? ' @ ' + e.filename + ':' + e.lineno + ':' + e.colno : '';
+            console.error('Page error:', detail, where, e && e.error);
+        });
+        window.addEventListener('unhandledrejection', function (e) {
+            var detail = (e && e.reason && (e.reason.message || e.reason)) || 'unknown rejection';
+            console.error('Unhandled rejection:', detail);
+        });
+        (function boot() {
+            if (typeof initWebImGui !== 'function') {
+                console.error('initWebImGui missing - imgui_web.js did not load or define it');
+                showBootErr('Failed to load the AEC Client script (/static/imgui_web.js returned 404 or did not define initWebImGui). '
+                    + 'Try /classic for the fallback UI, then check the server log.');
+                return;
+            }
+            try {
+                initWebImGui();
+            } catch (err) {
+                console.error('initWebImGui threw:', err);
+                showBootErr('AEC Client UI init failed: ' + (err && err.message ? err.message : err));
+            }
+        })();
+    </script>
 </body>
 </html>

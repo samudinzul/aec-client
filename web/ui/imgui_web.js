@@ -305,8 +305,8 @@ class WebImGuiUI {
             '<div class="hint">When ON: X hides the window, tray icon stays active. When OFF: X closes the app completely. ' +
             '(Needs the native window; hidden in a browser tab.)</div>' +
             '<label class="chkline"><input type="checkbox" id="ig-exp">Show other AEC engines</label>' +
-            '<div class="hint">Off (default): the profile list shows Off and DTLN-AEC 128. ' +
-            'On: also shows WebRTC AEC3 and NKF-AEC.</div>';
+            '<div class="hint">Off (default): the profile list shows Off, DTLN-AEC 128, ' +
+            'and WebRTC AEC3. On: also shows NKF-AEC.</div>';
         p.appendChild(b);
         return p;
     }
@@ -401,6 +401,14 @@ class WebImGuiUI {
 
         [this.el.mic, this.el.ref, this.el.out].forEach((s) =>
             s.addEventListener('change', () => {
+                // Keep the rescan restore point in sync with a manual
+                // pick, otherwise the next Refresh snaps back to the
+                // device saved at page load.
+                this._prefDevs = {
+                    mic: this.prefVal(this.el.mic),
+                    ref: this.prefVal(this.el.ref),
+                    out: this.prefVal(this.el.out),
+                };
                 this.savePrefs();
                 this.el.devhint.textContent = this.running ? 'Stop, then Start to apply the new device.' : '';
             }));
@@ -420,6 +428,7 @@ class WebImGuiUI {
             this.applyListenOutput();
             this.savePrefs();
             this.showListen();
+            this.showMonitor();
             this.el.devhint.textContent = this.running ? 'Stop, then Start to apply the new output.' : '';
         });
         this.el.resid.addEventListener('change', () => this.savePrefs());
@@ -551,9 +560,10 @@ class WebImGuiUI {
         const order = [3, 0, 1, 2];
         let html = '';
         for (const i of order) {
-            // Desktop parity: WebRTC AEC3 and NKF-AEC are both
-            // hidden unless "Show other AEC engines" is ticked.
-            if ((names[i] === 'aec3' || names[i] === 'nkf') && !exp) continue;
+            // Desktop parity: only NKF-AEC is hidden until "Show
+            // other AEC engines" is ticked (WebRTC AEC3 graduated
+            // to a regular choice).
+            if (names[i] === 'nkf' && !exp) continue;
             const missing = this._engines && this._engines[names[i]] === false;
             html += '<label><input type="radio" name="ig-profile" value="' + i + '"' +
                 (missing ? ' disabled=""' : '') + '>' +
@@ -681,6 +691,9 @@ class WebImGuiUI {
             if (p && 'trayEnabled' in p) this.el.tray.checked = !!p.trayEnabled;
             if (p && 'listenToSelf' in p) this.el.listen.checked = !!p.listenToSelf;
             this.showListen();
+            // Apply the mode now if the device list is already loaded;
+            // loadDevices() does the same when it lands later.
+            this.applyListenOutput();
             if (p && 'experimentalEngines' in p) this.el.exp.checked = !!p.experimentalEngines;
             if (p && 'profile' in p) {
                 const pick = this.el.profile.querySelector(
@@ -897,15 +910,16 @@ class WebImGuiUI {
     showMonitor() {
         const en = this.el.monOn.checked;
         const listen = this.el.listen.checked;
-        this.el.monWrap.disabled = !en;
-        this.el.monVolWrap.style.opacity = en ? '1' : '0.5';
-        this.el.monGain.disabled = !en;
+        const active = en && !listen;
+        // The row is a plain div, so disable the real controls inside
+        // it - setting .disabled on the wrapper does nothing.
+        this.el.monDev.disabled = !active;
+        this.el.monGain.disabled = !active;
+        this.el.monWrap.style.opacity = active ? '1' : '0.5';
+        this.el.monVolWrap.style.opacity = active ? '1' : '0.5';
         if (listen) {
             this.el.monHint.textContent =
                 'Listen to myself already plays through your speakers. Monitor is off to avoid doubling.';
-            this.el.monWrap.disabled = true;
-            this.el.monVolWrap.style.opacity = '0.5';
-            this.el.monGain.disabled = true;
         } else if (!this.running) {
             this.el.monHint.textContent =
                 'Press Start to enable the local monitor.';

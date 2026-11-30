@@ -224,10 +224,11 @@ async function loadDevices() {
     fill('mic', d.capture, d.defaults && d.defaults.mic, pm);
     fill('ref', d.loopback, d.defaults && d.defaults.ref, pr);
     fill('out', d.playback, d.defaults && d.defaults.out, po);
+    applyDevicePrefs();
     const playNames = (d.playback || []).map((x) => x.name).join('\n');
     const cw = $('cablewarn');
     if (cw) cw.style.display = /CABLE/i.test(playNames) ? 'none' : 'block';
-    savePrefs();
+    saveDevicePrefs();
   } catch (e) {
     $('err').textContent = 'devices: could not reach server (' + e.message + ')';
   }
@@ -235,6 +236,28 @@ async function loadDevices() {
 const pct2gain = pct => Math.min(4.0, Math.max(0.1, pct / 100));
 const gain2pct = g => Math.min(200, Math.max(0, Math.round(g * 100)));
 const prefVal = id => { const v = $(id).value; return v === '' ? null : +v; };
+// Saved devices land asynchronously; both the prefs fetch and the
+// device scan can finish first, so each applies what it has.
+let prefDevs = null;
+function applyDevicePrefs() {
+  if (!prefDevs) return;
+  const apply = (id, idx) => {
+    if (idx === null || idx === undefined) return;
+    const s = $(id), want = String(idx);
+    for (const o of s.options) {
+      if (o.value === want) { s.value = want; return; }
+    }
+  };
+  apply('mic', prefDevs.mic);
+  apply('ref', prefDevs.ref);
+  apply('out', prefDevs.out);
+}
+function saveDevicePrefs() {
+  // Device-only save: never clobber prefs the page has not hydrated
+  // yet (tray/listen/profile/NS) during the startup scan.
+  api('POST', '/api/prefs', {mic: prefVal('mic'),
+    ref: prefVal('ref'), out: prefVal('out')}).catch(() => {});
+}
 const nsBackend = () => (document.querySelector('input[name="nsBackend"]:checked') || {}).value || 'dtln';
 function setNsBackend(v) {
   const r = document.querySelector('input[name="nsBackend"][value="' + v + '"]');
@@ -313,14 +336,15 @@ function showGain() {
 // Live reconfigure is not supported (same as the desktop
 // app): a change while running applies after Stop -> Start.
 ['mic','ref','out'].forEach(id => $(id).addEventListener('change', () => {
+  prefDevs = {mic: prefVal('mic'), ref: prefVal('ref'), out: prefVal('out')};
   savePrefs();
-  $('residOn').addEventListener('change', () => { savePrefs(); });
-  $('agcOn').addEventListener('change', () => { savePrefs(); });
-  $('deesserOn').addEventListener('change', () => { savePrefs(); });
   $('devhint').textContent = running
     ? 'Stop, then Start to apply the new device.'
     : '';
 }));
+$('residOn').addEventListener('change', savePrefs);
+$('agcOn').addEventListener('change', savePrefs);
+$('deesserOn').addEventListener('change', savePrefs);
 $('rescan').onclick = loadDevices;
 
 // NS radio applies live (no device reconfigure needed).
@@ -357,6 +381,10 @@ api('GET', '/api/prefs').then(p => {
   if (p && 'profile' in p) {
     const pick = document.querySelector('input[name=profile][value="' + p.profile + '"]');
     if (pick) pick.checked = true;
+  }
+  if (p) {
+    prefDevs = {mic: p.mic, ref: p.ref, out: p.out};
+    applyDevicePrefs();
   }
   applyEngineAvailability();
 }).catch(() => {});
@@ -494,7 +522,7 @@ document.querySelectorAll('.tab').forEach(b =>
     document.querySelectorAll('.tab').forEach(x =>
       x.classList.toggle('active', x === b));
     document.querySelectorAll('.tabpanel').forEach(p =>
-      p.hidden = p.id === 'tab-' + b.dataset.tab);
+      p.hidden = p.id !== 'tab-' + b.dataset.tab);
   }));
 
 connect();
