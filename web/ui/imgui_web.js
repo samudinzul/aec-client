@@ -31,6 +31,7 @@ class WebImGuiUI {
         // has filled the dropdowns (same race-safe pattern as the
         // monitor device above).
         this._prefDevs = null;
+        this.lastHasCable = null;
         // Debounce timer for slider-driven prefs saves.
         this._saveTimer = null;
     }
@@ -521,7 +522,8 @@ class WebImGuiUI {
             }
             if (idx >= 0) {
                 sel.selectedIndex = idx;
-            } else if (this.el.devhint) {
+                if (this.el.devhint) this.el.devhint.textContent = '';
+            } else if (this.el.devhint && this.lastHasCable !== true) {
                 this.el.devhint.textContent = 'No CABLE Input found — install VB-CABLE, then Refresh.';
             }
         }
@@ -774,6 +776,7 @@ class WebImGuiUI {
             const scanOk = !(d.errors && (d.errors.audio || d.errors.loopback)) &&
                 (d.playback || []).length > 0;
             this.el.cablewarn.hidden = !(scanOk && !hasCable);
+            if (scanOk) this.lastHasCable = !!hasCable;
             // Monitor device dropdown: follow-your-speakers + playback list.
             const md = this.el.monDev;
             md.innerHTML = '';

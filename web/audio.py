@@ -318,7 +318,9 @@ def list_devices():
                    and not _is_virtual_cable(e["name"])
                    and not _is_pseudo(e["name"])]
             play = [e for e in raw
-                    if e["maxOutputChannels"] > 0
+                    if (e["maxOutputChannels"] > 0
+                        or (_is_virtual_cable(e["name"])
+                            and "input" in e["name"].lower()))
                     and not _is_pseudo(e["name"])]
             ref = [e for e in loop_entries
                    if not _is_virtual_cable(e["name"])]
