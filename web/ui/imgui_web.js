@@ -66,7 +66,7 @@ class WebImGuiUI {
     build() {
         const app = this.mk('div');
         app.id = 'imgui-app';
-        app.style.cssText = 'position:fixed;inset:0;overflow-y:auto;padding:20px 20px 40px;box-sizing:border-box;';
+        app.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;padding:20px 20px 12px;box-sizing:border-box;';
 
         // Header: APP_NAME (accent) + version, status dot + Running/Idle right.
         const header = this.mk('div', 'flex flex-between');
@@ -100,13 +100,50 @@ class WebImGuiUI {
         this.el.panels.soundboard = this.buildSoundboardPanel();
         this.el.panels.appearance = this.buildAppearancePanel();
         this.el.panels.about = this.buildAboutPanel();
+
+        // Only the settings area scrolls. Header, tabs, transport and
+        // Live Levels stay pinned (desktop parity: BeginChild around
+        // the tab content above a fixed footer), so starting the
+        // stream does not turn the whole page into a scrollbar.
+        const scroll = this.mk('div', 'content-scroll');
+        scroll.style.cssText = 'flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;';
         for (const name of TABS) {
             if (name !== 'audio') this.el.panels[name].style.display = 'none';
-            app.appendChild(this.el.panels[name]);
+            scroll.appendChild(this.el.panels[name]);
         }
+        app.appendChild(scroll);
+        this.el.scroll = scroll;
+        app.appendChild(this.buildFooter());
 
         document.body.appendChild(app);
         this.el.app = app;
+    }
+
+    buildFooter() {
+        const f = this.mk('div', 'ig-footer');
+        f.style.cssText = 'flex:0 0 auto;width:100%;max-width:640px;margin:0 auto;' +
+            'padding-top:8px;border-top:1px solid #2c313a;';
+        const foot = this.mk('div', 'footer-btns');
+        foot.innerHTML =
+            '<button id="ig-startBtn" type="button" class="button">Start</button>' +
+            '<span id="ig-status" class="footer-status">Stopped.</span>';
+        f.appendChild(foot);
+        const levels = this.mk('div');
+        levels.id = 'ig-levels';
+        levels.hidden = true;
+        levels.innerHTML =
+            '<div class="sep">Live Levels</div>' +
+            '<div class="frow"><span class="flabel">Mic</span><canvas id="ig-mIn" class="meter" width="420" height="26"></canvas></div>' +
+            '<div class="frow"><span class="flabel">Ref</span><canvas id="ig-mRef" class="meter" width="420" height="26"></canvas></div>' +
+            '<div class="frow"><span class="flabel">Out</span><canvas id="ig-mOut" class="meter" width="420" height="26"></canvas></div>';
+        f.appendChild(levels);
+        this.el.levels = levels;
+        const err = this.mk('div', 'hint');
+        err.id = 'ig-err';
+        err.style.cssText = 'color:#ff9d9d;white-space:pre-wrap';
+        f.appendChild(err);
+        this.el.footer = f;
+        return f;
     }
 
     buildAudioPanel() {
@@ -171,30 +208,6 @@ class WebImGuiUI {
             '<span id="ig-gainVal" class="text-secondary" style="min-width:48px;text-align:right;font-size:13px">100%</span>' +
             '</div>';
         p.appendChild(lvlRow);
-
-        // --- Footer (Audio tab only): Start / Reset + status; Live Levels while running ---
-        p.appendChild(this.sep(''));
-        const foot = this.mk('div', 'footer-btns');
-        foot.innerHTML =
-            '<button id="ig-startBtn" type="button" class="button">Start</button>' +
-            '<span id="ig-status" class="footer-status">Stopped.</span>';
-        p.appendChild(foot);
-
-        const levels = this.mk('div');
-        levels.id = 'ig-levels';
-        levels.hidden = true;
-        levels.innerHTML =
-            '<div class="sep">Live Levels</div>' +
-            '<div class="frow"><span class="flabel">Mic</span><canvas id="ig-mIn" class="meter" width="420" height="26"></canvas></div>' +
-            '<div class="frow"><span class="flabel">Ref</span><canvas id="ig-mRef" class="meter" width="420" height="26"></canvas></div>' +
-            '<div class="frow"><span class="flabel">Out</span><canvas id="ig-mOut" class="meter" width="420" height="26"></canvas></div>';
-        p.appendChild(levels);
-        this.el.levels = levels;
-
-        const err = this.mk('div', 'hint');
-        err.id = 'ig-err';
-        err.style.cssText = 'color:#ff9d9d;white-space:pre-wrap';
-        p.appendChild(err);
         return p;
     }
 
@@ -256,27 +269,12 @@ class WebImGuiUI {
         this.el.sbEmpty = this.mk('div', 'hint');
         p.appendChild(this.el.sbEmpty);
 
-        // --- Transport (mirrors the Audio footer: same handlers, same
-        // state — the desktop keeps transport + meters visible from
-        // every tab, so the Soundboard tab gets its own copies) ---
+        // Transport + Live Levels are in the pinned footer now.
         p.appendChild(this.sep(''));
         const sbFoot = this.mk('div', 'footer-btns');
         sbFoot.innerHTML =
-            '<button id="ig-sbStartBtn" type="button" class="button">Start</button>' +
-            '<button id="ig-sbResetBtn" type="button" class="button button-secondary">Reset to defaults</button>' +
-            '<span id="ig-sbStatus" class="footer-status">Stopped.</span>';
+            '<button id="ig-sbResetBtn" type="button" class="button button-secondary">Reset to defaults</button>';
         p.appendChild(sbFoot);
-
-        const sbLevels = this.mk('div');
-        sbLevels.id = 'ig-sbLevels';
-        sbLevels.hidden = true;
-        sbLevels.innerHTML =
-            '<div class="sep">Live Levels</div>' +
-            '<div class="frow"><span class="flabel">Mic</span><canvas id="ig-sbMIn" class="meter" width="420" height="26"></canvas></div>' +
-            '<div class="frow"><span class="flabel">Ref</span><canvas id="ig-sbMRef" class="meter" width="420" height="26"></canvas></div>' +
-            '<div class="frow"><span class="flabel">Out</span><canvas id="ig-sbMOut" class="meter" width="420" height="26"></canvas></div>';
-        p.appendChild(sbLevels);
-        this.el.sbLevels = sbLevels;
         return p;
     }
 
@@ -332,7 +330,7 @@ class WebImGuiUI {
             '<li>Real-time processing with low CPU usage</li>' +
             '<li>Works with speakers, earphones, and headsets</li>' +
             '<li>Live level meters</li>' +
-            '<li>Soundboard — play sounds over your voice, with transport + meters on its own tab</li>' +
+            '<li>Soundboard - play sounds over your voice, with pads and a pinned transport + live levels</li>' +
             '<li>Native app window (Edge WebView2) with browser fallback</li>' +
             '</ul>';
         p.appendChild(f);
@@ -373,11 +371,9 @@ class WebImGuiUI {
         this.el.tray = q('ig-trayOn');
         this.el.start = q('ig-startBtn'); this.el.reset = q('ig-resetBtn');
         this.el.status = q('ig-status');
-        this.el.sbStart = q('ig-sbStartBtn'); this.el.sbReset = q('ig-sbResetBtn');
-        this.el.sbStatus = q('ig-sbStatus');
+        this.el.sbReset = q('ig-sbResetBtn');
         this.el.err = q('ig-err'); this.el.devhint = q('ig-devhint');
         this.el.mIn = q('ig-mIn'); this.el.mRef = q('ig-mRef'); this.el.mOut = q('ig-mOut');
-        this.el.sbMIn = q('ig-sbMIn'); this.el.sbMRef = q('ig-sbMRef'); this.el.sbMOut = q('ig-sbMOut');
         this.el.rescan = q('ig-rescan');
         this.el.cablewarn = q('ig-cablewarn');
         this.el.dotMic = q('ig-dotMic'); this.el.dotRef = q('ig-dotRef'); this.el.dotOut = q('ig-dotOut');
@@ -438,7 +434,6 @@ class WebImGuiUI {
         this.el.tray.addEventListener('change', () => this.savePrefs());
         this.el.start.addEventListener('click', () => this.toggleStart());
         this.el.reset.addEventListener('click', () => this.resetDefaults());
-        this.el.sbStart.addEventListener('click', () => this.toggleStart());
         this.el.sbReset.addEventListener('click', () => this.resetDefaults());
         this.el.wp.addEventListener('change', () => this.applyWallpaper(true));
         this.$('ig-wpReload').addEventListener('click', () => this.applyWallpaper(true));
@@ -479,6 +474,11 @@ class WebImGuiUI {
             this.el.tabBtns[k].classList.toggle('active', k === name);
             this.el.panels[k].style.display = k === name ? '' : 'none';
         }
+        // Desktop hides the transport/Live Levels footer on the two
+        // informational tabs.
+        this.el.footer.style.display =
+            (name === 'audio' || name === 'soundboard') ? '' : 'none';
+        this.el.scroll.scrollTop = 0;
     }
 
     showGain() {
@@ -961,11 +961,9 @@ class WebImGuiUI {
         // Await the prefs save so Start/Stop reads the latest device
         // and gain values — fire-and-forget raced the start POST.
         await this.savePrefs();
-        const btns = [this.el.start, this.el.sbStart];
-        for (const b of btns) {
-            b.disabled = true;
-            b.textContent = this.running ? 'Stopping…' : 'Starting…';
-        }
+        const btn = this.el.start;
+        btn.disabled = true;
+        btn.textContent = this.running ? 'Stopping…' : 'Starting…';
         try {
             const r = this.running
                 ? await this.api('POST', '/api/stop')
@@ -980,24 +978,18 @@ class WebImGuiUI {
             this.el.err.textContent = 'server unreachable (' + e.message + ')';
             this.setRunning(false, {});
         } finally {
-            for (const b of btns) b.disabled = false;
+            btn.disabled = false;
             this.paintStartBtn();
         }
     }
 
     paintStartBtn() {
-        const label = this.running ? ('Stop   ' + this.uptime()) : 'Start';
-        for (const b of [this.el.start, this.el.sbStart]) {
-            b.textContent = label;
-            b.classList.toggle('button-danger', this.running);
-        }
+        this.el.start.textContent = this.running ? ('Stop   ' + this.uptime()) : 'Start';
+        this.el.start.classList.toggle('button-danger', this.running);
     }
 
     setStatus(t) {
-        // Both transport footers (Audio + Soundboard tabs) show the
-        // same status — desktop parity: transport is visible everywhere.
         this.el.status.textContent = t;
-        this.el.sbStatus.textContent = t;
     }
 
     uptime() {
@@ -1016,7 +1008,6 @@ class WebImGuiUI {
             this.micTarget = this.refTarget = this.outTarget = 0;
             requestAnimationFrame(() => this.meterLoop());
         }
-        if (on) this.startStamp = Date.now();
         this.paintStartBtn();
         this.setDot(this.el.dot, on);
         this.el.runstate.textContent = on ? ('Running  ' + this.uptime()) : 'Idle';
@@ -1027,7 +1018,6 @@ class WebImGuiUI {
         this.el.rescan.disabled = on;
         this.el.listen.disabled = on;
         this.el.levels.hidden = !on;
-        this.el.sbLevels.hidden = !on;
         // Soundboard pads only work while the session runs (mix happens
         // in the pump thread).
         this.el.sbRefresh.disabled = on;
@@ -1064,9 +1054,6 @@ class WebImGuiUI {
                     [this.el.mIn, 'micSmoothed', 'micTarget'],
                     [this.el.mRef, 'refSmoothed', 'refTarget'],
                     [this.el.mOut, 'outSmoothed', 'outTarget'],
-                    [this.el.sbMIn, 'micSmoothed', 'micTarget'],
-                    [this.el.sbMRef, 'refSmoothed', 'refTarget'],
-                    [this.el.sbMOut, 'outSmoothed', 'outTarget'],
                 ];
                 for (const [c, sk, tk] of pairs) {
                     if (!c) continue;
