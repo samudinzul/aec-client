@@ -1084,6 +1084,10 @@ void LoadSettings() {
           >> wpeRaw >> mg >> og) {
         g_micGain.store(mg / 100.0f);
         g_outputGain.store(1.0f);  // single visible level: output stage fixed
+        // Rates are {16000, 48000}: index 0 selects 16 kHz, anything
+        // else selects 48 kHz — no stranded configs.
+        if (g_sampleRateIndex == 0) { g_sampleRate.store(16000); }
+        else { g_sampleRateIndex = 1; g_sampleRate.store(48000); }
         if (g_engineIndex == 3) {
             g_engineIndex = ENGINE_DTLN;
             g_sampleRateIndex = 0;
