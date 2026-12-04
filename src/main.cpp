@@ -2654,13 +2654,12 @@ void DrawEngineSection() {
             "Turn off if your voice sounds muffled or if OBS has its own\n"
             "de-esser enabled.");
 
-        NkfState ns;
-
-        NkfGetState(g_engine.nkf, &ns);
-        ImGui::Spacing();
     // NKF run-state telemetry: how the delay-compensation lock and the
     // self-monitor loop policy are doing while running.
     if (g_isRunning && g_engine.type == ENGINE_NKF && g_engine.nkf) {
+        NkfState ns;
+        NkfGetState(g_engine.nkf, &ns);
+        ImGui::Spacing();
         char nkfLine[96];
         if (ns.giveUp)
             snprintf(nkfLine, sizeof nkfLine, "NKF: failed open (guard)");
