@@ -134,10 +134,11 @@ EXPAND_HANG_MS = 200
 PRES_FC = 5000.0
 PRES_GAIN_DB = 4.0
 
-# AGC constants (desktop parity): target -18 dBFS, slow attack/release.
+# AGC constants (desktop parity): target -18 dBFS,
+# fast attack, slower release.
 AGC_TARGET = 0.125  # -18 dBFS
-AGC_ATTACK = 0.05    # ~200ms attack
-AGC_RELEASE = 0.01   # ~1s release
+AGC_ATTACK = 0.05    # fast attack
+AGC_RELEASE = 0.1    # slower release
 AGC_MIN_GAIN = 0.25
 AGC_MAX_GAIN = 4.0
 AGC_GATE_RMS = 10.0 / 32768.0  # only adapt when voice present
@@ -151,9 +152,9 @@ RESID_RATIO = 0.7
 # De-esser constants (desktop parity): high-band compressor
 # targeting sibilance (5-8 kHz). Threshold ratio 0.4.
 DEESSER_THRESHOLD = 0.4
-DEESSER_FLOOR = 0.3
+DEESSER_FLOOR = 0.5
 DEESSER_ATTACK = 0.1
-DEESSER_RELEASE = 0.01
+DEESSER_RELEASE = 0.1
 
 class Chain:
     def __init__(self, model_dir="models", num_threads=2):

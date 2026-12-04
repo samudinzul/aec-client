@@ -1791,13 +1791,13 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
         float desired = 1.0f;
         if (ratio > 0.4f) {
             desired = 0.4f / ratio;
-            if (desired < 0.3f) desired = 0.3f;  // floor
+            if (desired < 0.5f) desired = 0.5f;  // floor (max ~-6 dB cut)
         }
         // Smooth
         if (desired < deGain)
             deGain += (desired - deGain) * 0.1f;  // fast attack
         else
-            deGain += (desired - deGain) * 0.01f;  // slow release
+            deGain += (desired - deGain) * 0.1f;  // release
         // Apply gain reduction to high frequencies only
         // Simple approach: scale the whole frame by deGain when
         // sibilance is detected (conservative, avoids artifacts)
@@ -1848,11 +1848,11 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
             float desired = target / (rms + 1.0f);
             if (desired < 0.25f) desired = 0.25f;
             if (desired > 4.0f) desired = 4.0f;
-            // slow attack, slower release
+            // fast attack, slower release
             if (desired > g_agcGain)
-                g_agcGain += (desired - g_agcGain) * 0.05f;  // ~200ms attack
+                g_agcGain += (desired - g_agcGain) * 0.05f;  // fast attack
             else
-                g_agcGain += (desired - g_agcGain) * 0.01f;  // ~1s release
+                g_agcGain += (desired - g_agcGain) * 0.1f;  // slower release
         }
         for (int i = 0; i < fs; i++)
             cleanedFrame[i] = clamp_s16((int)((float)cleanedFrame[i] * g_agcGain));
