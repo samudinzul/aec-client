@@ -2596,8 +2596,8 @@ void DrawDevicesSection() {
     // used by the running chain: restart it so the new devices take
     // effect immediately.
     if (devicesChanged && wasRunning) {
-        StopAGC();
-        StartAGC();
+        StopAEC();
+        StartAEC();
     }
 }
 
