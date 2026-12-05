@@ -268,7 +268,6 @@ int  g_micIndex = 0, g_refIndex = 0, g_outIndex = 0;
 bool g_listenToSelf = false;  // self-monitor: route cleaned mic to Speaker Reference instead of Output
 bool g_isFirstRun = false;      // no config file at launch: newcomers start simple
 bool g_advancedOpen = false;    // Advanced collapse state (persisted)
-bool g_advInitDone = false;     // first-frame default apply (see DrawAudioTab)
 int  g_engineIndex = 4, g_sampleRateIndex = 0, g_filterIndex = 0;  // 4 = ENGINE_DTLN; fresh = profile 0
 int  g_profileIndex = 0;         // active profile (PROFILES[])
 bool g_minimizeToTray   = true;   // UI state; behavior controlled via checkbox
@@ -362,7 +361,6 @@ struct HbNsState {
     double hpX1 = 0, hpX2 = 0, hpY1 = 0, hpY2 = 0;
     // pocketfft descriptors
     std::vector<std::complex<double>> spec;
-    std::vector<std::complex<double>> specRef;
     std::vector<size_t> shape, axes;
     std::vector<ptrdiff_t> strideIn, strideOut;
 };
@@ -400,7 +398,6 @@ static void HbNsInit(HbNsState& h) {
     h.hpA1 = (-2.0 * c) / a0;
     h.hpA2 = (1.0 - alpha) / a0;
     h.spec.resize(HB_FFT_N);
-    h.specRef.resize(HB_FFT_N);
     h.shape = { (size_t)HB_FFT_N };
     h.axes = { 0 };
     h.strideIn = { (ptrdiff_t)sizeof(double) };
@@ -577,6 +574,9 @@ static void RefDelayProcess(int16_t* frame, int n) {
     }
 }
 
+// ============================================================
+//  Time formatting + CABLE device helpers
+// ============================================================
 std::string FormatUptime() {
     if (!g_isRunning) return "";
     auto secs = std::chrono::duration_cast<std::chrono::seconds>(
@@ -1031,8 +1031,8 @@ static void MixSoundboard(float* pOut, int fs, int outRate) {
 //  Settings
 // ============================================================
 // Post-stage pref sync: NS runs on every engine, so this just
-    // restores the global default. Kept as a function because the
-    // call sites (profile apply, settings load, reset) sync here.
+// restores the global default. Kept as a function because the
+// call sites (profile apply, settings load, reset) sync here.
 static void SyncStagePrefsToEngine();
 
 void SaveSettings() {
@@ -1156,7 +1156,8 @@ void LoadSettings() {
         if (f >> pgen) { (void)pgen; }
         // (Retired field: NKF WPE dereverb slot, always 0. Read to keep
         // old and new config files positionally aligned.)
-        if (f >> le_skip) { (void)le_skip; }
+        int wpe_skip = 0;
+        if (f >> wpe_skip) { (void)wpe_skip; }
         // New field — soundboard gain (default 100% when missing).
         int sbRaw = 100;
         if (f >> sbRaw) g_soundboardGain.store(sbRaw / 100.0f);
@@ -1339,7 +1340,6 @@ void ResetToDefaults() {
     g_monitorGain.store(1.0f);
     g_monitorIndex = -1;
     g_advancedOpen = true;   // Advanced (Processing + Levels) always visible now
-    g_advInitDone = true;
     g_sampleRate.store(16000);
     g_selectedEngine.store(ENGINE_DTLN);
     g_wallpaperIndex = 0;
@@ -1352,16 +1352,14 @@ void ResetToDefaults() {
 // Apply a profile: engine and filter length follow. Sample rate,
 // gains, devices and the NS tick are untouched (NS runs on every
 // engine, so there is nothing engine-scoped left to sync).
-    static void SyncStagePrefsToEngine() {
-        // NS runs on every engine: restore the global default.
-        g_nsEnabled.store(true);
-    }
+static void SyncStagePrefsToEngine() {
+    // NS runs on every engine: restore the global default.
+    g_nsEnabled.store(true);
+}
 
 void ApplyProfile(int idx) {
     if (idx < 0 || idx >= PROFILE_COUNT) return;
     const Profile& p = PROFILES[idx];
-
-    static const int filters[] = { 30, 50, 80, 120, 200 };
 
     g_engineIndex      = p.engine;
     g_filterIndex      = p.filterIdx;
@@ -2245,9 +2243,7 @@ void StartAEC() {
     // is nowhere to send the cleaned mic, so refuse to start with a
     // pointer at the fix.
     int outIdx = g_outIndex;
-    if (g_listenToSelf) {
-        outIdx = g_outIndex;
-    } else if (!CableInputPresent()) {
+    if (!g_listenToSelf && !CableInputPresent()) {
         snprintf(g_statusText, 128, "VB-CABLE not found - install/enable CABLE Input");
         return;
     }
