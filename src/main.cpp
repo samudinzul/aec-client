@@ -2505,6 +2505,10 @@ static bool FilteredDeviceCombo(const char* label, const char* tooltip, int& ind
 
 void DrawDevicesSection() {
     ImGui::SeparatorText("Devices");
+    // Device changes while running need a chain restart to take
+    // effect (same as engine radio switches).
+    const bool wasRunning = g_isRunning;
+    bool devicesChanged = false;
 
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 90);
     if (ImGui::Button("Refresh", ImVec2(90, 0))) {
@@ -2519,15 +2523,17 @@ void DrawDevicesSection() {
     ImGui::SameLine();
     ImGui::TextUnformatted("Your microphone");
     ImGui::SameLine(labelCol);
-    FilteredDeviceCombo("Microphone", "The mic you speak into",
-                        g_micIndex, g_captureDevices, g_micDisplayIndices);
+    if (FilteredDeviceCombo("Microphone", "The mic you speak into",
+                        g_micIndex, g_captureDevices, g_micDisplayIndices))
+        devicesChanged = true;
 
     DrawInlineDot(!g_refDisplayIndices.empty());
     ImGui::SameLine();
     ImGui::TextUnformatted("Your speakers");
     ImGui::SameLine(labelCol);
-    FilteredDeviceCombo("Speaker Reference", "The speakers whose sound gets removed from your mic",
-                        g_refIndex, g_playbackDevices, g_refDisplayIndices);
+    if (FilteredDeviceCombo("Speaker Reference", "The speakers whose sound gets removed from your mic",
+                        g_refIndex, g_playbackDevices, g_refDisplayIndices))
+        devicesChanged = true;
 
     // Shown in both modes: with Listen-to-myself the destination is
     // derived from the Speaker Reference loopback, and when that name
@@ -2541,10 +2547,11 @@ void DrawDevicesSection() {
                            ? "Listen to myself - send to"
                            : "Send cleaned sound to");
     ImGui::SameLine(labelCol);
-    FilteredDeviceCombo("Output", "Where your cleaned voice goes. CABLE Input is picked automatically\n"
+    if (FilteredDeviceCombo("Output", "Where your cleaned voice goes. CABLE Input is picked automatically\n"
                                   "so voice apps can use it as your microphone. With Listen to myself\n"
                                   "ticked this is the speakers you hear yourself through.",
-                        g_outIndex, g_playbackDevices, g_outDisplayIndices);
+                        g_outIndex, g_playbackDevices, g_outDisplayIndices))
+        devicesChanged = true;
 
     if (!CableInputPresent()) {
         ImGui::Spacing();
@@ -2571,6 +2578,7 @@ void DrawDevicesSection() {
             if (cable >= 0) g_outIndex = cable;
         }
         SaveSettings();
+        devicesChanged = true;
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Hear yourself through your speakers instead of sending\n"
@@ -2580,6 +2588,14 @@ void DrawDevicesSection() {
     ImGui::SameLine();
     if (ImGui::Button("Reset to defaults", ImVec2(150, 24))) ResetToDefaults();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restore all settings to default");
+
+    // Device selections (mic/reference/output, Listen to myself) are
+    // used by the running chain: restart it so the new devices take
+    // effect immediately.
+    if (devicesChanged && wasRunning) {
+        StopAGC();
+        StartAGC();
+    }
 }
 
 void DrawEngineSection() {

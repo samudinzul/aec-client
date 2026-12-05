@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Desktop Profile section** heading renamed from "Engine" to
   "Acoustic Echo Cancellation Engine"; spacing gaps added between
   the section blocks.
+- **Device changes restart the chain** (desktop): changing the
+  microphone / speaker reference / output device, or toggling
+  "Listen to myself", while the app is running now triggers a
+  stop+start, so the new devices take effect immediately.
 - **AGC on the high band** is now applied independently of the VAD
   gate (previously coupled inside the VAD block).
 
