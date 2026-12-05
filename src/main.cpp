@@ -2730,11 +2730,12 @@ void DrawGainsSection() {
 
 void DrawAudioTab() {
     ImGui::SeparatorText("Profile");
+    ImGui::Spacing();
 
-    ImGui::TextUnformatted("Engine");
+    ImGui::TextUnformatted("Acoustic Echo Cancellation Engine");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(
-            "Echo cancellation engine (applies immediately):\n"
+            "Acoustic Echo Cancellation (applies immediately):\n"
             "Off - no AEC; mic goes straight to NS (lowest CPU).\n"
             "DTLN-AEC 128 - default; best echo + reverb.\n"
             "WebRTC AEC3 - Chrome-style, strongest canceller.\n"
@@ -2742,6 +2743,7 @@ void DrawAudioTab() {
             "NS backend below runs after the engine.\n");
     // Engine name only — the full chain (engine -> NS -> output) is
     // shown once, in the chain line just above the devices section.
+    ImGui::Spacing();
     bool wasRunning = g_isRunning;
     for (int r = 0; r < PROFILE_COUNT; r++) {
         int i = ENGINE_RADIO_ORDER[r];
@@ -2760,9 +2762,12 @@ void DrawAudioTab() {
         }
     }
 
+    ImGui::Spacing();
+
     // Use-case guidance from the AEC harness: the radios stay names-only.
     ImGui::TextDisabled(
         "Loudspeaker: DTLN-AEC  |  sealed earphone/headset: Off");
+    ImGui::Spacing();
 
     // Post stage: NS backend radio for every engine (Off / DTLN-NS /
     // Hush). Live restart on switch (same path as switching profiles
@@ -2824,6 +2829,7 @@ void DrawAudioTab() {
         else if (g_engine.ns) nsErr = DtnsLastError(g_engine.ns);
         if (nsErr && nsErr[0]) ImGui::TextDisabled("%s", nsErr);
     }
+    ImGui::Spacing();
 
     // High-band splice: capture mic at 48 kHz, process the low band
     // (0-8 kHz) through the 16 kHz engine, then splice the real high
