@@ -2586,7 +2586,10 @@ void DrawDevicesSection() {
                           "to CABLE Input (Discord, Zoom, Teams) again.");
 
     ImGui::SameLine();
-    if (ImGui::Button("Reset to defaults", ImVec2(150, 24))) ResetToDefaults();
+    if (ImGui::Button("Reset to defaults", ImVec2(150, 24))) {
+        ResetToDefaults();
+        devicesChanged = true;
+    }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restore all settings to default");
 
     // Device selections (mic/reference/output, Listen to myself) are

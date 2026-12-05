@@ -21,9 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Acoustic Echo Cancellation Engine"; spacing gaps added between
   the section blocks.
 - **Device changes restart the chain** (desktop): changing the
-  microphone / speaker reference / output device, or toggling
-  "Listen to myself", while the app is running now triggers a
-  stop+start, so the new devices take effect immediately.
+  microphone / speaker reference / output device, toggling
+  "Listen to myself", or pressing "Reset to defaults" while the
+  app is running now triggers a stop+start, so the new settings
+  take effect immediately.
 - **AGC on the high band** is now applied independently of the VAD
   gate (previously coupled inside the VAD block).
 
