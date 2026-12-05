@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write-only `HbNsState::specRef` member, unused
   `g_advInitDone` global.
 
+### Changed
+
+- **Devices section editable while running** (desktop): the
+  Refresh button, device combos, "Listen to myself" and "Reset to
+  defaults" are no longer greyed out when the app is running.
+
 ## [1.15.0] - 2026-11-29
 
 ### Added

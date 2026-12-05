@@ -2507,15 +2507,12 @@ void DrawDevicesSection() {
     ImGui::SeparatorText("Devices");
 
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 90);
-    ImGui::BeginDisabled(g_isRunning);
     if (ImGui::Button("Refresh", ImVec2(90, 0))) {
         EnumerateDevices();
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Rescan audio devices without restarting");
-    ImGui::EndDisabled();
 
-    ImGui::BeginDisabled(g_isRunning);
     const float labelCol = 190.0f;
 
     DrawInlineDot(!g_micDisplayIndices.empty());
@@ -2583,8 +2580,6 @@ void DrawDevicesSection() {
     ImGui::SameLine();
     if (ImGui::Button("Reset to defaults", ImVec2(150, 24))) ResetToDefaults();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restore all settings to default");
-
-    ImGui::EndDisabled();
 }
 
 void DrawEngineSection() {
