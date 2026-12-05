@@ -248,6 +248,9 @@ float              g_agcGain = 1.0f;           // AGC gain (reset on start)
 // is a taste knob, not a fixed law. After the FIR resampler fix the
 // low band is flat to 7.5 kHz, so 0.7-1.0 gives more air.
 std::atomic<float> g_hbMix{ 1.0f };
+// High-band VAD gate: when on, the spliced high band is closed while
+// there is no voice (and forced closed while the speakers are loud).
+std::atomic<bool> g_hbVadEnabled{ true };
 SpscRing<4096>     g_micRing48;
 // Diagnostics: the high-band VAD level (dBFS).
 // High-band delay (48 kHz samples): aligns the spliced high band with
@@ -1070,7 +1073,8 @@ void SaveSettings() {
       << (g_agcEnabled.load() ? 1 : 0) << "\n"     // slot 34: auto-gain control
       << (g_deEsserEnabled.load() ? 1 : 0) << "\n" // slot 35: de-esser
       << (g_startWithWindows ? 1 : 0) << "\n"      // slot 36: start with Windows
-      << (g_autoStartFiltering ? 1 : 0) << "\n";    // slot 37: auto-start filtering
+      << (g_autoStartFiltering ? 1 : 0) << "\n"    // slot 37: auto-start filtering
+      << (g_hbVadEnabled.load() ? 1 : 0) << "\n";  // slot 38: high-band VAD gate
 }
 
 void LoadSettings() {
@@ -1210,6 +1214,9 @@ void LoadSettings() {
         if (f >> asfRaw) {
             if (pgen >= 14) g_autoStartFiltering = (asfRaw != 0);
         }
+        // Slot 38: high-band VAD gate (default ON).
+        int vadRaw = 1;
+        if (f >> vadRaw) g_hbVadEnabled = (vadRaw != 0);
         // "High Quality" was cut: generation-1 indices slide down
         // (2→Discord, 3→2, 4→3, 5→4). Running engine/rate are
         // separate fields, unaffected. Anything else lands on Discord.
@@ -1328,6 +1335,7 @@ void ResetToDefaults() {
     g_residSuppress.store(true);
     g_agcEnabled.store(false);
     g_deEsserEnabled.store(false);
+    g_hbVadEnabled.store(true);
     g_startWithWindows = false;
     g_autoStartFiltering = false;
     SetStartWithWindows(false);
@@ -1900,63 +1908,70 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
         HbNsProcess(g_hbNs, aligned48, high, fsOut);
 
         // --- VAD: close the high band while there is no voice ---------
-        float peak = 0.0f;
-        for (int i = 0; i < fs; i++) {
-            const float a = fabsf((float)cleanedFrame[i]);
-            if (a > peak) peak = a;
-        }
-        const float lvlDb = 20.0f * log10f(peak / 32768.0f + 1e-9f);
-        float vad = (lvlDb - (float)HB_VAD_DB) / (float)HB_VAD_RAMP_DB;
-        if (vad < 0.0f) vad = 0.0f;
-        if (vad > 1.0f) vad = 1.0f;
-        // Echo-aware gating: the high band is raw mic (AEC does not
-        // run on 8-24 kHz), so speaker echo in that range leaks
-        // through whenever the band is open. Only splice highs when
-        // the speakers are quiet (no echo risk). When the reference
-        // is loud, close the high band entirely so the output stays
-        // on the (echo-cancelled) 16 kHz chain — no echo in highs.
-        // This is the most effective fix for echo tails: don't splice
-        // highs into an echoey signal.
-        // Hysteresis gating: once the high band closes (speakers loud),
-        // keep it closed until the reference drops well below the open
-        // threshold, so brief quiet gaps in remote speech don't re-open
-        // the band and leak a tail of echo. Open threshold 40 RMS,
-        // close threshold 80 RMS.
-        if (g_hbClosed) {
-            if (rms_ref < 40.0f) g_hbClosed = false;
-        } else {
-            if (rms_ref >= 80.0f) g_hbClosed = true;
-        }
-        const bool refQuiet = !g_hbClosed;
-        float echoScale = refQuiet ? 1.0f : 0.0f;
-        if (!refQuiet) vad = 0.0f;   // force close + fade-out path
-        // Smooth fade-out at speech end: instead of hard-cutting the
-        // high band (which clicks and can still leak one stale frame),
-        // ramp g_hbVadGain down over ~3 frames (30 ms) so the tail
-        // fades instead of repeating. Then hold closed for 3 extra
-        // frames (hangover) so residual echo/noise can't re-open it.
-        if (vad == 0.0f) {
-            // Per-sample exponential decay over ~3 frames (1440 samples).
-            const float decayPerSample = 1.0f / (3.0f * (float)fsOut);
-            for (int i = 0; i < fsOut; i++) {
-                g_hbVadGain -= g_hbVadGain * decayPerSample;
-                if (g_hbVadGain < 0.001f) g_hbVadGain = 0.0f;
-                high[i] *= g_hbVadGain * echoScale;
+        if (g_hbVadEnabled.load()) {
+            float peak = 0.0f;
+            for (int i = 0; i < fs; i++) {
+                const float a = fabsf((float)cleanedFrame[i]);
+                if (a > peak) peak = a;
             }
-            if (g_hbVadGain == 0.0f) g_hbHang = 2;
-        } else if (g_hbHang > 0) {
-            g_hbHang--;
-            g_hbVadGain = 0.0f;
-            for (int i = 0; i < fsOut; i++) high[i] = 0.0f;
-        } else {
-            const float vPrev = g_hbVadGain;
-            for (int i = 0; i < fsOut; i++) {
-                const float w = (float)(i + 1) / 12.0f;
-                g_hbVadGain = vPrev + (vad - vPrev) * (w < 1.0f ? w : 1.0f);
-                high[i] *= g_hbVadGain * echoScale;
-                if (g_agcEnabled.load()) high[i] *= g_agcGain;
+            const float lvlDb = 20.0f * log10f(peak / 32768.0f + 1e-9f);
+            float vad = (lvlDb - (float)HB_VAD_DB) / (float)HB_VAD_RAMP_DB;
+            if (vad < 0.0f) vad = 0.0f;
+            if (vad > 1.0f) vad = 1.0f;
+            // Echo-aware gating: the high band is raw mic (AEC does not
+            // run on 8-24 kHz), so speaker echo in that range leaks
+            // through whenever the band is open. Only splice highs when
+            // the speakers are quiet (no echo risk). When the reference
+            // is loud, close the high band entirely so the output stays
+            // on the (echo-cancelled) 16 kHz chain — no echo in highs.
+            // This is the most effective fix for echo tails: don't splice
+            // highs into an echoey signal.
+            // Hysteresis gating: once the high band closes (speakers loud),
+            // keep it closed until the reference drops well below the open
+            // threshold, so brief quiet gaps in remote speech don't re-open
+            // the band and leak a tail of echo. Open threshold 40 RMS,
+            // close threshold 80 RMS.
+            if (g_hbClosed) {
+                if (rms_ref < 40.0f) g_hbClosed = false;
+            } else {
+                if (rms_ref >= 80.0f) g_hbClosed = true;
             }
-            g_hbVadGain = vad;
+            const bool refQuiet = !g_hbClosed;
+            float echoScale = refQuiet ? 1.0f : 0.0f;
+            if (!refQuiet) vad = 0.0f;   // force close + fade-out path
+            // Smooth fade-out at speech end: instead of hard-cutting the
+            // high band (which clicks and can still leak one stale frame),
+            // ramp g_hbVadGain down over ~3 frames (30 ms) so the tail
+            // fades instead of repeating. Then hold closed for 3 extra
+            // frames (hangover) so residual echo/noise can't re-open it.
+            if (vad == 0.0f) {
+                // Per-sample exponential decay over ~3 frames (1440 samples).
+                const float decayPerSample = 1.0f / (3.0f * (float)fsOut);
+                for (int i = 0; i < fsOut; i++) {
+                    g_hbVadGain -= g_hbVadGain * decayPerSample;
+                    if (g_hbVadGain < 0.001f) g_hbVadGain = 0.0f;
+                    high[i] *= g_hbVadGain * echoScale;
+                }
+                if (g_hbVadGain == 0.0f) g_hbHang = 2;
+            } else if (g_hbHang > 0) {
+                g_hbHang--;
+                g_hbVadGain = 0.0f;
+                for (int i = 0; i < fsOut; i++) high[i] = 0.0f;
+            } else {
+                const float vPrev = g_hbVadGain;
+                for (int i = 0; i < fsOut; i++) {
+                    const float w = (float)(i + 1) / 12.0f;
+                    g_hbVadGain = vPrev + (vad - vPrev) * (w < 1.0f ? w : 1.0f);
+                    high[i] *= g_hbVadGain * echoScale;
+                }
+                g_hbVadGain = vad;
+            }
+        }
+        // AGC also applies to the high band, independently of the
+        // VAD gate (same gain factor as on the low band).
+        if (g_agcEnabled.load()) {
+            for (int i = 0; i < fsOut; i++)
+                high[i] *= g_agcGain;
         }
         MixSoundboard(sbBuf, fsOut, outRate);
         FeedMonitor(sbBuf, fsOut);
@@ -2843,7 +2858,8 @@ void DrawAudioTab() {
                 "Turning it off returns to native rate (16 kHz for DTLN/NKF,\n"
                 "48 kHz for Off/AEC3 with NS off).\n\n"
                 "Includes high-band NS (removes keyboard clicks above 8 kHz)\n"
-                "and VAD gating (closes highs when no voice).\n\n"
+                "and VAD gating (toggleable; closes highs when no\n"
+                "voice).\n\n"
                 "48<->16 kHz: 193-tap FIR, flat to 7.5 kHz, aliases < -76 dB.");
         if (hb != g_highbandEnabled.load()) {
             g_highbandEnabled.store(hb);
@@ -2866,6 +2882,21 @@ void DrawAudioTab() {
                     "taste, not a fixed law. Trade air against hiss/click\n"
                     "residue. 50% preserves the original splice balance;\n"
                     "70-100% gives more air after the FIR resampler fix.");
+        }
+        // VAD gate on the spliced high band: close the highs while
+        // there is no voice (echo-aware: also closed while the
+        // speakers are loud).
+        if (g_highbandEnabled.load()) {
+            bool vgate = g_hbVadEnabled.load();
+            if (ImGui::Checkbox("High-band VAD gate", &vgate)) {
+                g_hbVadEnabled.store(vgate);
+                SaveSettings();
+                if (g_isRunning) { StopAEC(); StartAEC(); }
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(
+                    "Close the spliced high band while there is no\n"
+                    "voice. Also closed while the speakers are loud.");
         }
         const int nsb = g_nsBackend.load();
         hb = g_highbandEnabled.load();
