@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **High-band VAD gate toggle** (desktop): new "High-band VAD gate"
+  checkbox (shown with the 48 kHz output / high-band splice controls)
+  and config slot 38. Default on (previous behavior). Unticking
+  passes the high band through after high-band NS, without the
+  voice-presence gating.
+
+### Changed
+
+- **Desktop Profile section** heading renamed from "Engine" to
+  "Acoustic Echo Cancellation Engine"; spacing gaps added between
+  the section blocks.
+- **AGC on the high band** is now applied independently of the VAD
+  gate (previously coupled inside the VAD block).
+
+### Fixed
+
+- **Config slot double-read**: the NKF WPE dereverb slot was read
+  twice in `LoadSettings()` (same `le_skip` variable), shifting
+  every later config value by one slot.
+
+### Removed
+
+- Dead code: unused `filters[]` array in `ApplyProfile()`,
+  write-only `HbNsState::specRef` member, unused
+  `g_advInitDone` global.
+
 ## [1.15.0] - 2026-11-29
 
 ### Added

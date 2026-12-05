@@ -87,7 +87,7 @@ These are accepted trade-offs, not bugs. Documented here so expectations are set
 - **Windows-only.** Built on miniaudio + VB-CABLE + WebRTC AEC3 libs; no macOS/Linux port.
 - **No GPU acceleration.** Inference is CPU-only; cost scales with the chain (NS on ≈ similar across engines).
 - **No mastering chain.** No EQ/compressor/auto-gain by design — naturalness over "produced radio voice." Discord's own processing (Studio/Voice Isolation) handles the rest.
-- **High-band splice leaks some echo.** The 8–24 kHz band is raw mic (AEC doesn't run on it). Mitigated by VAD gating + hysteresis + echo-aware scaling, but residual echo remains during continuous remote speech. Full removal would need echo-aware high-band NS.
+- **High-band splice leaks some echo.** The 8–24 kHz band is raw mic (AEC doesn't run on it). Mitigated by VAD gating + hysteresis + echo-aware scaling (toggleable via the **High-band VAD gate** checkbox), but residual echo remains during continuous remote speech. Full removal would need echo-aware high-band NS.
 - **DTLN-AEC residual-echo floor.** Minimal echo remains even on the 16 kHz path; DTLN is slightly less aggressive than WebRTC AEC3. Mitigation: switch to WebRTC AEC3 or reduce speaker volume.
 - **Single-instance uses window title prefix.** Focus-steal works across versions but degrades if the title changes; the mutex still prevents duplicate instances.
 - **Model files required.** DTLN needs its `.tflite` pair + TFLite runtime; Hush needs `weya_nc.dll` + bundle. More moving parts than a self-contained binary.
@@ -104,7 +104,7 @@ These are accepted trade-offs, not bugs. Documented here so expectations are set
   - AEC3 and NKF-AEC are **other AEC engines** — hidden from the menu by default; tick **Show other AEC engines** on the Appearance tab to reveal them.
 - **What you see is what runs** — the profile label always reads `engine`, `engine → NS`, `engine → Hush`, or `engine → GTCRN`, and the status line reports the running chain, e.g. `Running (16000 Hz, DTLN-AEC + NS)`.
 - **Noise suppression** — Off / DTLN-NS / Hush / GTCRN radio after the engine on every path. **Hush** *(default)* kills keyboards, mice and background talkers better at slightly more CPU. **DTLN-NS** is a second DTLN pair (same DSP as the echo canceller, minus the loud-playback feed) that removes background noise from the mic. **GTCRN** is labelled "hiss + keyboard" — transparent on hiss and keyboard noise at low CPU. Fail-open — a broken stage passes audio through, never mutes. (Hush needs `weya_nc.dll` + model bundle; without them it stays disabled and DTLN-NS is used.)
-- **High-band splice** — capture mic at 48 kHz, run the 16 kHz engine on the low band (0–8 kHz), then splice the real 8–24 kHz mic band back on at 48 kHz output. Real highs, not synthesized. Includes a dedicated high-band NS so keyboard clicks no longer keep their sharp part. Default on.
+- **High-band splice** — capture mic at 48 kHz, run the 16 kHz engine on the low band (0–8 kHz), then splice the real 8–24 kHz mic band back on at 48 kHz output. Real highs, not synthesized. Includes a dedicated high-band NS so keyboard clicks no longer keep their sharp part. Default on. The high-band VAD gate (closes the spliced highs while there is no voice) is on by default and can be toggled with the **High-band VAD gate** checkbox in the Profile section.
 - **Voice never cut** — a soft limiter replaces hard clipping, and every fail path fades instead of muting.
 - **Lightweight** — tiny models (NKF is 45 KB, the DTLN pairs a few MB) with native inference; actual CPU depends on your machine — check Task Manager during a call. NKF-AEC has the lightest engine core, but with Noise suppression on, all chains cost about the same (every chain runs one NS stage).
 - **Low latency** — 30–40 ms round-trip
@@ -292,6 +292,8 @@ This order is the industry standard (WebRTC, Teams, Zoom all use AEC → NS → 
 ## Why high-band splice uses time-domain VAD, not spectral
 
 The high-band NS uses a proper STFT (50% overlap, Hann window, overlap-add) and works cleanly. The residual suppressor originally used a naive per-frame FFT (no overlap-add) and caused crackling. The lesson: spectral processing is fine when done with proper OLA; naive per-frame FFT creates frame-boundary artifacts.
+
+The VAD is a simple level-threshold gate (not a neural model): it closes the spliced high band while there is no voice and while the speakers are loud (hysteresis + echo-aware scaling). It is toggleable via the **High-band VAD gate** checkbox in the Profile section (persisted as config slot 38; default on).
 
 ## Why AGC defaults to off
 
