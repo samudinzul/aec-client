@@ -13,7 +13,7 @@
 
 let webImGuiUI = null;
 
-const APP_VERSION = 'v1.15.0';
+const APP_VERSION = 'v1.15.1';
 
 class WebImGuiUI {
     constructor() {
@@ -31,6 +31,10 @@ class WebImGuiUI {
         // has filled the dropdowns (same race-safe pattern as the
         // monitor device above).
         this._prefDevs = null;
+        // Output selection captured before the Listen-to-myself
+        // auto-route switched the Output row, so unticking can
+        // restore it (issue #3).
+        this._outSelBeforeListen = null;
         this.lastHasCable = null;
         // Debounce timer for slider-driven prefs saves.
         this._saveTimer = null;
@@ -493,6 +497,13 @@ class WebImGuiUI {
         if (isListen) {
             // Output = the playback endpoint driving the same speakers
             // as the chosen Speaker Reference (desktop parity).
+            // Remember the explicit Output selection so untick
+            // restores it (issue #3).
+            if (this._outSelBeforeListen === null) {
+                const cur = (sel.selectedIndex >= 0 && sel.options[sel.selectedIndex])
+                    ? sel.options[sel.selectedIndex].value : null;
+                this._outSelBeforeListen = cur;
+            }
             const refName = (this.el.ref.selectedIndex >= 0 && this.el.ref.options[this.el.ref.selectedIndex])
                 ? this.el.ref.options[this.el.ref.selectedIndex].text : '';
             const base = refName.replace(/\s*\[Loopback\]\s*$/i, '').trim();
@@ -509,22 +520,14 @@ class WebImGuiUI {
             }
             if (idx >= 0) sel.selectedIndex = idx;
         } else {
-            // Unticked: route to CABLE Input (desktop parity).
-            let idx = -1;
-            for (let i = 0; i < sel.options.length; i++) {
-                const t = sel.options[i].text;
-                if (/CABLE\s*Input/i.test(t)) { idx = i; break; }
-            }
-            if (idx < 0) {
+            // Unticked: restore the Output selection the user had
+            // before ticking (issue #3) — not a forced CABLE pick.
+            if (this._outSelBeforeListen !== null) {
+                const v = this._outSelBeforeListen;
                 for (let i = 0; i < sel.options.length; i++) {
-                    if (/CABLE/i.test(sel.options[i].text)) { idx = i; break; }
+                    if (sel.options[i].value === v) { sel.selectedIndex = i; break; }
                 }
-            }
-            if (idx >= 0) {
-                sel.selectedIndex = idx;
-                if (this.el.devhint) this.el.devhint.textContent = '';
-            } else if (this.el.devhint && this.lastHasCable !== true) {
-                this.el.devhint.textContent = 'No CABLE Input found — install VB-CABLE, then Refresh.';
+                this._outSelBeforeListen = null;
             }
         }
     }

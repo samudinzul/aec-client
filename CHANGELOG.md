@@ -5,7 +5,7 @@ All notable changes to AEC Client are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.15.1] - 2026-12-10
 
 ### Added
 
@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Config slot double-read**: the NKF WPE dereverb slot was read
   twice in `LoadSettings()` (same `le_skip` variable), shifting
   every later config value by one slot.
+- **Output selection reset by "Listen to myself"** (desktop + web,
+  issue #3): unticking forced the "Send cleaned sound to"
+  selection back to CABLE Input (or the default device),
+  losing the device chosen in the row. Ticking still routes
+  the output to the Speaker Reference (your speakers), but
+  the selection made before ticking is now remembered and
+  restored on untick. A config saved with Listen to
+  myself on also syncs the Output row to the Speaker
+  Reference.
 
 ### Removed
 

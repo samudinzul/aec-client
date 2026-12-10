@@ -51,7 +51,7 @@ using Clock = std::chrono::steady_clock;
 //  is built from these at runtime)
 // ============================================================
 #define APP_NAME    "AEC Client"
-#define APP_VERSION "1.15.0"
+#define APP_VERSION "1.15.1"
 
 // ============================================================
 //  Single-instance protection
@@ -269,6 +269,9 @@ std::vector<int> g_outDisplayIndices;
 
 int  g_micIndex = 0, g_refIndex = 0, g_outIndex = 0;
 bool g_listenToSelf = false;  // self-monitor: route cleaned mic to Speaker Reference instead of Output
+// Output selection (g_outIndex) saved when "Listen to myself" is
+// ticked, so unticking restores it (issue #3).
+static int g_outIndexBeforeSelf = -1;
 bool g_isFirstRun = false;      // no config file at launch: newcomers start simple
 bool g_advancedOpen = false;    // Advanced collapse state (persisted)
 int  g_engineIndex = 4, g_sampleRateIndex = 0, g_filterIndex = 0;  // 4 = ENGINE_DTLN; fresh = profile 0
@@ -1120,6 +1123,15 @@ void LoadSettings() {
         // New field — self-monitor defaults OFF if missing
         int ls = 0;
         if (f >> ls) g_listenToSelf = (ls != 0);
+        // Config saved with "Listen to myself" on: the output
+        // device is the Speaker Reference (your speakers). The
+        // explicit Output selection is remembered so unticking
+        // restores it (same as ticking the checkbox).
+        if (g_listenToSelf) {
+            if (g_outIndexBeforeSelf < 0)
+                g_outIndexBeforeSelf = g_outIndex;
+            if (g_refIndex >= 0) g_outIndex = g_refIndex;
+        }
 
         // New field — Advanced open state (defaults set above)
         int ao = g_advancedOpen ? 1 : 0;
@@ -1341,6 +1353,7 @@ void ResetToDefaults() {
     SetStartWithWindows(false);
     g_minimizeToTray = true;
     g_listenToSelf = false;
+    g_outIndexBeforeSelf = -1;
     g_micGain.store(1.0f);
     g_outputGain.store(1.0f);
     g_soundboardGain.store(1.0f);
@@ -2252,12 +2265,18 @@ void StartAEC() {
     if (g_refIndex >= (int)g_playbackDevices.size()) g_refIndex = 0;
     if (g_outIndex >= (int)g_playbackDevices.size()) g_outIndex = 0;
 
-    // Self-monitor routes the cleaned mic to your speakers (Output)
-    // instead of routing it to voice apps (CABLE Input); otherwise
-    // Output must be usable. Without VB-CABLE installed/enabled there
-    // is nowhere to send the cleaned mic, so refuse to start with a
-    // pointer at the fix.
+    // Output device: the Output row's selection (g_outIndex),
+    // unless "Listen to myself" is on - then the cleaned mic is
+    // routed to the Speaker Reference (your speakers), the same
+    // device the loopback ref listens to.
     int outIdx = g_outIndex;
+    if (g_listenToSelf &&
+        g_refIndex >= 0 && g_refIndex < (int)g_playbackDevices.size()) {
+        outIdx = g_refIndex;
+    }
+    // Without VB-CABLE installed/enabled there is nowhere to send
+    // the cleaned mic (when Listen to myself is off), so refuse
+    // to start with a pointer at the fix.
     if (!g_listenToSelf && !CableInputPresent()) {
         snprintf(g_statusText, 128, "VB-CABLE not found - install/enable CABLE Input");
         return;
@@ -2567,15 +2586,19 @@ void DrawDevicesSection() {
 
     ImGui::Spacing();
     if (ImGui::Checkbox("Listen to myself", &g_listenToSelf)) {
-        // When Listen to myself is on, the output device should match
-        // the Speaker Reference (your speakers) so you hear yourself
-        // through the same speakers. When off, route to CABLE Input
-        // so voice apps can use the cleaned mic.
+        // With Listen to myself on, the output device matches the
+        // Speaker Reference (your speakers) so you hear yourself
+        // through the same speakers. The explicit Output selection
+        // is remembered, so unticking restores it (issue #3).
         if (g_listenToSelf) {
+            if (g_outIndexBeforeSelf < 0)
+                g_outIndexBeforeSelf = g_outIndex;
             g_outIndex = g_refIndex;
         } else {
-            int cable = FindCableInputIndex();
-            if (cable >= 0) g_outIndex = cable;
+            // Untick: restore the remembered selection.
+            if (g_outIndexBeforeSelf >= 0)
+                g_outIndex = g_outIndexBeforeSelf;
+            g_outIndexBeforeSelf = -1;
         }
         SaveSettings();
         devicesChanged = true;
@@ -2583,7 +2606,7 @@ void DrawDevicesSection() {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Hear yourself through your speakers instead of sending\n"
                           "to voice apps - for testing. Untick to send your voice\n"
-                          "to CABLE Input (Discord, Zoom, Teams) again.");
+                          "to the Output selection (CABLE Input by default).");
 
     ImGui::SameLine();
     if (ImGui::Button("Reset to defaults", ImVec2(150, 24))) {

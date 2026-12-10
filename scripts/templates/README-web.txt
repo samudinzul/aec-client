@@ -15,7 +15,7 @@ DTLN-NS or Hush.
 It does NOT include the desktop app's newer GTCRN noise
 suppression, the 48 kHz high-band splice, automatic
 48 kHz output. For the best sound quality,
-use the desktop AEC Client v1.15.0 or newer.
+use the desktop AEC Client v1.15.1 or newer.
 
 This bundle stays available because it is pure Python +
 data and scans clean with antivirus. It receives
