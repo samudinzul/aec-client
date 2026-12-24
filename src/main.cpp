@@ -51,7 +51,7 @@ using Clock = std::chrono::steady_clock;
 //  is built from these at runtime)
 // ============================================================
 #define APP_NAME    "AEC Client"
-#define APP_VERSION "1.15.1"
+#define APP_VERSION "1.15.2-beta1"
 
 // ============================================================
 //  Single-instance protection
@@ -269,6 +269,7 @@ std::vector<int> g_outDisplayIndices;
 
 int  g_micIndex = 0, g_refIndex = 0, g_outIndex = 0;
 bool g_listenToSelf = false;  // self-monitor: route cleaned mic to Speaker Reference instead of Output
+bool g_stealthOutput = false;  // exclusive-mode output, invisible to process-loopback capture
 // Output selection (g_outIndex) saved when "Listen to myself" is
 // ticked, so unticking restores it (issue #3).
 static int g_outIndexBeforeSelf = -1;
@@ -342,9 +343,15 @@ static const int    HB_HOP        = 256;   // 50% overlap
 static const int    HB_BINS       = HB_FFT_N / 2 + 1;
 static const int    HB_FIRST_BIN  = 85;    // 8 kHz at 48 kHz
 static const double HB_AD_D       = 0.998; // decision-directed smoothing
-static const double HB_GAIN_SMOOTH= 0.80;  // gain smoothing (temporal)
-static const double HB_GAIN_ORDER = 1.2;   // Wiener gain exponent
-static const double HB_G_MIN      = 0.10;  // gain floor (-20 dB)
+static const double HB_GAIN_SMOOTH= 0.80;  // gain smoothing, release (slow open)
+static const double HB_GAIN_ATTACK= 0.30;  // gain smoothing, attack (fast close)
+// Asymmetric smoothing: fast attack (0.30 = 70% step toward closed in one
+// frame) catches transient clicks above 8 kHz before their onset leaks;
+// slow release (0.80) opens smoothly without pumping. This matters most
+// with the high-band VAD gate OFF, when this suppressor alone owns the
+// high band (the user's chosen NS only owns 0-8 kHz).
+static const double HB_GAIN_ORDER = 1.6;   // Wiener gain exponent
+static const double HB_G_MIN      = 0.04;  // gain floor (-28 dB)
 static const double HB_NOISE_UP   = 0.995; // noise tracker: slow rise
 static const double HB_NOISE_DOWN = 0.70;  // noise tracker: fast fall
 static const double HB_VAD_DB     = -50.0; // full close below this (raised: loudspeaker echo tail)
@@ -452,8 +459,11 @@ static void HbNsHop(HbNsState& h) {
         if (HB_GAIN_ORDER != 1.0) G = pow(G, HB_GAIN_ORDER);
         if (G < HB_G_MIN) G = HB_G_MIN;
         if (b < HB_FIRST_BIN) G = 1.0;   // below 8 kHz: the chain owns it
-        // temporal gain smoothing (less musical noise)
-        const double Gs = HB_GAIN_SMOOTH * h.prevGain[b] + (1.0 - HB_GAIN_SMOOTH) * G;
+        // asymmetric temporal gain smoothing: fast attack when closing
+        // (catch transient clicks), slow release when opening (less
+        // musical noise / pumping)
+        const double smA = (G < h.prevGain[b]) ? HB_GAIN_ATTACK : HB_GAIN_SMOOTH;
+        const double Gs = smA * h.prevGain[b] + (1.0 - smA) * G;
         h.prevGain[b] = Gs;
         h.prevClean2[b] = Gs * Gs * psd;
         h.spec[b] *= Gs;
@@ -549,6 +559,12 @@ static HbDelay g_hbDelay;
 static float g_hbVadGain = 1.0f;
 static int   g_hbHang = 0;
 static bool  g_hbClosed = false;   // hysteresis state for echo gating
+// High-band transient (click) killer: frames of high-band mute left
+// after an impulsive, voice-less event (keyboard/mouse), plus whether
+// the band was muted last frame (release fade-up). Independent of the
+// VAD gate — see output_callback.
+static int   g_hbClickHang = 0;
+static bool  g_hbClickActive = false;
 
 // 3:1 resampler state (resampler.h). The FIR pair is flat to 7.5
 // kHz with -76 dB aliases and -55 dB images. State is reset on every
@@ -1054,6 +1070,7 @@ void SaveSettings() {
        << (g_minimizeToTray ? 1 : 0) << "\n"
        << 0 << "\n"  // retired: voice gate enable (kept for file alignment)
        << (g_listenToSelf ? 1 : 0) << "\n"
+       << (g_stealthOutput ? 1 : 0) << "\n"
        << (g_advancedOpen ? 1 : 0) << "\n"
        << 0 << "\n"  // retired: voice detector (kept for file alignment)
  << 0 << "\n"  // retired: notch flag (was custom-profile)
@@ -1123,6 +1140,8 @@ void LoadSettings() {
         // New field — self-monitor defaults OFF if missing
         int ls = 0;
         if (f >> ls) g_listenToSelf = (ls != 0);
+        int so = 0;
+        if (f >> so) g_stealthOutput = (so != 0);
         // Config saved with "Listen to myself" on: the output
         // device is the Speaker Reference (your speakers). The
         // explicit Output selection is remembered so unticking
@@ -1877,24 +1896,26 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
             cleanedFrame[i] = clamp_s16((int)((float)cleanedFrame[i] * g_agcGain));
     }
 
-    float rms_mic = 0, rms_ref = 0, rms_out = 0;
+    float rms_mic = 0, rms_ref = 0;
     for (int i = 0; i < fs; i++) {
         rms_mic += (float)micFrame[i]     * micFrame[i];
         rms_ref += (float)refFrame[i]     * refFrame[i];
-        rms_out += (float)cleanedFrame[i] * cleanedFrame[i];
     }
     rms_mic = sqrtf(rms_mic / fs);
     rms_ref = sqrtf(rms_ref / fs);
-    rms_out = sqrtf(rms_out / fs);
 
     g_last_mic_rms = rms_mic;
     g_last_ref_rms = rms_ref;
-    g_last_out_rms = rms_out;
+    // NOTE: g_last_out_rms is tapped below on the final emitted frame
+    // (after high-band splice + soundboard + limiter). Measuring
+    // cleanedFrame here hid high-band click leaks from the meter
+    // while Discord still heard them.
 
     // Soundboard: pads are mixed into the same stream the voice apps
     // hear, before the shared limiter so mic + sounds can never clip
-    // each other into distortion. (The Out meter above stays on the
-    // cleaned mic only — it measures AEC reduction, not programme.)
+    // each other into distortion. (The Out meter taps the final
+    // emitted frame below, so soundboard pads and any residual
+    // high-band leak are visible on it.)
     float sbBuf[MAX_FRAME_SIZE];
     // fs == 160 in high-band mode (Reinit pins the chain to 16 kHz
     // while ticked); anything else falls through to the legacy path.
@@ -1919,6 +1940,59 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
         // --- the high band, noise-suppressed ---------------------------
         float high[MAX_FRAME_SIZE];
         HbNsProcess(g_hbNs, aligned48, high, fsOut);
+
+        // --- transient click killer ----------------------------------
+        // Keyboard/mouse clicks are broadband impulses (<10 ms):
+        // spectral suppression (HbNs) smears them over its STFT window
+        // and can only react after the fact, so residual clicks leak
+        // whenever the high band is open. Detect them on the RAW high
+        // band (full crest, before HbNs smears the impulse) and mute
+        // briefly. Guard: only when the cleaned 0-8 kHz band is quiet.
+        // Real sibilance ('sh', 's') rides on a voice bed, so loPeak
+        // stays high and it is never muted; clicks are high-band
+        // dominant impulses with no voice bed (Hush has already removed
+        // their low-band energy). Runs in both VAD states: with the
+        // gate on it is mostly redundant, with the gate off it is the
+        // only click defense. 10 ms frame: mute = detect frame + 2
+        // hangover frames (30 ms), 1 ms edge fades avoid mute pops.
+        {
+            float hiPeak = 0.0f;
+            double hiAcc = 0.0;
+            for (int i = 0; i < fsOut; i++) {
+                const float a = fabsf((float)aligned48[i]) * (1.0f / 32768.0f);
+                if (a > hiPeak) hiPeak = a;
+                hiAcc += (double)a * a;
+            }
+            const float hiRms =
+                (float)sqrt(hiAcc / (double)(fsOut > 0 ? fsOut : 1));
+            float loPeak = 0.0f;
+            for (int i = 0; i < fs; i++) {
+                const float a = fabsf((float)cleanedFrame[i]);
+                if (a > loPeak) loPeak = a;
+            }
+            const float crest = hiPeak / (hiRms + 1e-9f);
+            // > -38 dBFS peaky impulse, no voice bed in 0-8 kHz (< -42 dBFS)
+            const bool isClick = (hiPeak > 0.0126f) && (crest > 4.0f)
+                              && (loPeak < 260.0f);
+            if (isClick) g_hbClickHang = 3;   // this frame + 2 hangover
+            if (g_hbClickHang > 0) {
+                const int fadeN = fsOut < 48 ? fsOut : 48;
+                if (g_hbClickHang == 3) {     // just detected: fade down
+                    for (int i = 0; i < fadeN; i++)
+                        high[i] *= 1.0f - (float)i / (float)fadeN;
+                    for (int i = fadeN; i < fsOut; i++) high[i] = 0.0f;
+                } else {                      // hangover: stay muted
+                    for (int i = 0; i < fsOut; i++) high[i] = 0.0f;
+                }
+                g_hbClickHang--;
+            } else if (g_hbClickActive) {     // released: fade back up
+                const int fadeN = fsOut < 48 ? fsOut : 48;
+                for (int i = 0; i < fadeN; i++)
+                    high[i] *= (float)i / (float)fadeN;
+                g_hbClickActive = false;
+            }
+            if (g_hbClickHang > 0) g_hbClickActive = true;
+        }
 
         // --- VAD: close the high band while there is no voice ---------
         if (g_hbVadEnabled.load()) {
@@ -2003,6 +2077,14 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
             out[i] = SoftLimit((float)cleanedFrame[i] * gain / 32768.0f
                                + sbBuf[i] * sbGain);
         for (int i = fs; i < fsOut; i++) out[i] = 0;
+    }
+    // Out meter taps the final emitted frame (after high-band splice,
+    // soundboard mix and limiter), so it reflects exactly what voice
+    // apps receive via CABLE Input — including residual high-band clicks.
+    {
+        double acc = 0.0;
+        for (int i = 0; i < fsOut; i++) acc += (double)out[i] * out[i];
+        g_last_out_rms = (float)sqrt(acc / (double)(fsOut > 0 ? fsOut : 1));
     }
     // Remember what we emitted for fail-open fades (mic starve etc).
     memcpy(g_lastOutFrame, out, fsOut * sizeof(int16_t));
@@ -2346,6 +2428,8 @@ void StartAEC() {
     outCfg.performanceProfile = ma_performance_profile_low_latency;
     outCfg.dataCallback = output_callback;
     outCfg.playback.pDeviceID = &g_playbackDevices[outIdx].id;
+    if (g_stealthOutput)
+        outCfg.playback.shareMode = ma_share_mode_exclusive;
 
     if (ma_device_init(&g_context, &micCfg,  &g_micDevice) != MA_SUCCESS) {
         snprintf(g_statusText, 128, "Failed to init mic");
@@ -2357,10 +2441,24 @@ void StartAEC() {
         return;
     }
     if (ma_device_init(&g_context, &outCfg, &g_outputDevice) != MA_SUCCESS) {
-        snprintf(g_statusText, 128, "Failed to init output");
-        ma_device_uninit(&g_micDevice);
-        ma_device_uninit(&g_loopbackDevice);
-        return;
+        // Exclusive/stealth mode may be unsupported by the device: fall back
+        // to shared mode (mono) so audio still works.
+        if (g_stealthOutput) {
+            outCfg.playback.shareMode = ma_share_mode_shared;
+            outCfg.playback.channels = 1;
+            if (ma_device_init(&g_context, &outCfg, &g_outputDevice) != MA_SUCCESS) {
+                snprintf(g_statusText, 128, "Failed to init output");
+                ma_device_uninit(&g_micDevice);
+                ma_device_uninit(&g_loopbackDevice);
+                return;
+            }
+            g_stealthOutput = false;  // latched off for this run
+        } else {
+            snprintf(g_statusText, 128, "Failed to init output");
+            ma_device_uninit(&g_micDevice);
+            ma_device_uninit(&g_loopbackDevice);
+            return;
+        }
     }
 
     if (ma_device_start(&g_micDevice) != MA_SUCCESS) {
@@ -2391,6 +2489,8 @@ void StartAEC() {
         g_hbVadGain = 1.0f;
         g_hbHang = 0;
         g_hbClosed = false;
+        g_hbClickHang = 0;
+        g_hbClickActive = false;
         g_down3.reset();
         g_up3.reset();
         RefDelayReset();
@@ -2583,6 +2683,18 @@ void DrawDevicesSection() {
                               "Windows lists only enabled devices - a disabled CABLE Input\n"
                               "looks the same as not installed: check Sound settings too.");
     }
+
+    ImGui::Spacing();
+    if (ImGui::Checkbox("Stealth output (exclusive mode)", &g_stealthOutput)) {
+        SaveSettings();
+        snprintf(g_statusText, 128, g_stealthOutput ? "Stealth output: ON (exclusive)"
+                                                    : "Stealth output: OFF (shared)");
+        if (g_isRunning) { StopAEC(); StartAEC(); }
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Open the output device in exclusive mode so process-loopback\n"
+                          "capture (KOOK/Oopz screen share) cannot pick up the cleaned mic.\n"
+                          "Falls back to shared mode if the device rejects it.");
 
     ImGui::Spacing();
     if (ImGui::Checkbox("Listen to myself", &g_listenToSelf)) {
@@ -3141,7 +3253,8 @@ void DrawSoundboardTab() {
         SaveSettings();
     }
     ImGui::TextDisabled("Sounds play into the same stream as your mic, so voice\n"
-                        "apps hear both. The Out meter measures mic only.");
+                        "apps hear both. The Out meter shows the final stream\n"
+                        "(spliced highs included).");
 
     ImGui::Spacing();
     ImGui::SeparatorText("Monitor");
