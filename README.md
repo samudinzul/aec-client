@@ -164,3 +164,29 @@ PRs welcome. Please keep the zero-false-positive posture (see [SECURITY.md](SECU
 - Issues: https://github.com/samudinzul/aec-client/issues
 - Discussions welcome.
 
+
+---
+
+## Why? (design decisions)
+
+Short answers to "why is it built this way."
+
+- **Why desktop has 48 kHz, web only 16 kHz** — WebRTC AEC3 supports 48 kHz natively; DTLN/NKF are 16 kHz models. Web build is frozen at 16 kHz for zero AV detections.
+- **Why the chain is AEC → NS → HPF → Expander → Presence → Suppressor → AGC → Limiter** — echo first, then noise, then tonal cleanup; AGC last so it doesn't chase itself.
+- **Why high-band splice uses time-domain VAD** — spectral VAD misses transients; time-domain catches clicks.
+- **Why AGC defaults to off** — automatic gain can pump; manual gain is predictable.
+- **Why GTCRN is desktop-only** — needs the desktop runtime; web stays 16 kHz zero-flag.
+- **Why de-esser defaults to off** — can thin voices; opt-in.
+- **Why no mastering chain** — naturalness over "produced radio voice"; Discord handles the rest.
+- **Why Hush is default NS** — better at keyboards/mice/background talkers.
+- **Why WebRTC AEC3 and NKF-AEC hidden by default** — advanced options; DTLN-128 is the safe default.
+- **Why no code signing** — cost; web build is the zero-flag alternative.
+- **Why Windows-only** — miniaudio + VB-CABLE + WebRTC AEC3.
+- **Why no GPU acceleration** — CPU-only inference; cost scales with chain.
+- **Why expander uses fixed thresholds** — predictable, no auto-tuning surprises.
+- **Why presence shelf +4 dB at 5 kHz** — adds air without harshness.
+- **Why SoftLimit knee -6 dBFS** — gentle limiting, no hard clipping.
+- **Why residual suppressor is time-domain** — simpler, lower latency than spectral.
+- **Why config uses positional slots** — backward compat with older config files.
+- **Why start-with-Windows uses registry** — reliable auto-launch.
+- **Why auto-start filtering is opt-in** — don't surprise users on first run.
