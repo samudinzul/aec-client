@@ -171,7 +171,7 @@ PRs welcome. Please keep the zero-false-positive posture (see [SECURITY.md](SECU
 
 Short answers to "why is it built this way."
 
-- **Why desktop has 48 kHz, web only 16 kHz** — WebRTC AEC3 supports 48 kHz natively; DTLN/NKF are 16 kHz models. Web build is frozen at 16 kHz for zero AV detections.
+- **Why desktop has 48 kHz, web only 16 kHz** — WebRTC AEC3 supports 48 kHz natively; DTLN/NKF are 16 kHz models. (Latency is similar either way.) Web build is frozen at 16 kHz for zero AV detections.
 - **Why the chain is AEC → NS → HPF → Expander → Presence → Suppressor → AGC → Limiter** — echo first, then noise, then tonal cleanup; AGC last so it doesn't chase itself.
 - **Why high-band splice uses time-domain VAD** — spectral VAD misses transients; time-domain catches clicks.
 - **Why AGC defaults to off** — automatic gain can pump; manual gain is predictable.
@@ -190,3 +190,4 @@ Short answers to "why is it built this way."
 - **Why config uses positional slots** — backward compat with older config files.
 - **Why start-with-Windows uses registry** — reliable auto-launch.
 - **Why auto-start filtering is opt-in** — don't surprise users on first run.
+- **Why latency is 30-40 ms** — frame-based 10 ms blocks + AEC/NS processing; lower would risk audio glitches; higher adds noticeable delay.
