@@ -34,11 +34,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "AEC Client"
             VALUE "FileDescription",  "AEC Client - acoustic echo cancellation"
-            VALUE "FileVersion",      "1.15.2-beta1"
+            VALUE "FileVersion",      "1.15.2"
             VALUE "InternalName",     "aec_gui"
             VALUE "OriginalFilename", "aec_gui.exe"
             VALUE "ProductName",      "AEC Client"
-            VALUE "ProductVersion",   "1.15.2-beta1"
+            VALUE "ProductVersion",   "1.15.2"
         END
     END
     BLOCK "VarFileInfo"

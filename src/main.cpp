@@ -51,7 +51,7 @@ using Clock = std::chrono::steady_clock;
 //  is built from these at runtime)
 // ============================================================
 #define APP_NAME    "AEC Client"
-#define APP_VERSION "1.15.2-beta1"
+#define APP_VERSION "1.15.2"
 
 // ============================================================
 //  Single-instance protection
@@ -2453,6 +2453,7 @@ void StartAEC() {
                 return;
             }
             g_stealthOutput = false;  // latched off for this run
+            snprintf(g_statusText, 128, "Stealth fallback: enable Exclusive Mode in Sound > CABLE Input > Advanced");
         } else {
             snprintf(g_statusText, 128, "Failed to init output");
             ma_device_uninit(&g_micDevice);
@@ -2512,11 +2513,13 @@ void StartAEC() {
     else if (g_engine.ns) nsTag = " + DTLN-NS";
     const bool hbLive = g_highbandEnabled.load();
     if (hbLive)
-        snprintf(g_statusText, 128, "Running (16000->48000 Hz, %s%s + HiBand)%s",
-                 engineName, nsTag, g_listenToSelf ? " [monitor]" : "");
+        snprintf(g_statusText, 128, "Running (16000->48000 Hz, %s%s + HiBand)%s%s",
+                 engineName, nsTag, g_listenToSelf ? " [monitor]" : "",
+                 g_stealthOutput ? " [stealth]" : "");
     else
-        snprintf(g_statusText, 128, "Running (%d Hz, %s%s)%s", OutRate(), engineName,
-                 nsTag, g_listenToSelf ? " [monitor]" : "");
+        snprintf(g_statusText, 128, "Running (%d Hz, %s%s)%s%s", OutRate(), engineName,
+                 nsTag, g_listenToSelf ? " [monitor]" : "",
+                 g_stealthOutput ? " [stealth]" : "");
 }
 
 void StopAEC() {
@@ -2693,7 +2696,7 @@ void DrawDevicesSection() {
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Open the output device in exclusive mode so process-loopback\n"
-                          "capture (KOOK/Oopz screen share) cannot pick up the cleaned mic.\n"
+                          "capture (screen-share audio) cannot pick up the cleaned mic.\n"
                           "Falls back to shared mode if the device rejects it.");
 
     ImGui::Spacing();
