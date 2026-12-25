@@ -64,6 +64,31 @@ for an MIT/public/released OSS project is **SignPath Foundation**
 Until a signed build ships, the exe carries nonzero flag risk, and
 that is why the web build exists.
 
+## Known false positives (unsigned exe)
+
+The standalone `aec_gui.exe` is expected to trip ML heuristics on
+some engines even though its behavior is clean. Known labels:
+
+- **Microsoft Defender**: `Trojan:Win32/Wacatac.C!ml` — a
+  cloud/ML heuristic on rare unsigned binaries that bundle ML
+  runtimes. Not a real trojan; the behavior tab is clean.
+- **SecureAge APEX**: `Malicious` — aggressive AI heuristic on
+  unsigned uncommon PE + ML code. Single-vendor flag, routinely
+  disregarded industry-wide.
+
+The release ZIPs scan clean (0 detections) on VirusTotal; only the
+standalone exe carries these flags, and only on the engines above.
+They are fought with process, not code tricks:
+
+- Submit to Microsoft Security Intelligence (filesubmission
+  portal, "incorrectly detected as malware") and link the
+  submission in the release notes.
+- File SecureAge's false-positive form at
+  https://www.secureage.com/article-report-false-positive
+- Cleared verdicts accumulate to the file's and publisher's
+  reputation over releases. Never "fix" a detection with a
+  packer, obfuscator, or renamed extension.
+
 ## Web build (`AEC-Web-vX-win64.zip`) — zero by construction
 
 - **Frozen at 16 kHz as the zero-flag fallback.** It stays

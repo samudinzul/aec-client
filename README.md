@@ -67,6 +67,7 @@ The project ships two builds. Pick by what your machine / antivirus allows.
 | High-band splice (real 8–24 kHz highs) | Yes (default on) | No |
 | "Show other AEC engines" toggle | Yes (hides WebRTC AEC3 + NKF-AEC) | Yes (hides WebRTC AEC3 + NKF-AEC) |
 | Listen to myself → auto-route output | Yes | Yes |
+| Stealth output (exclusive mode, screen-share safe) | Yes | No |
 | Device refresh on disconnect | Yes | Yes (friendly error) |
 | Live level meters (Mic/Ref/Out) | Yes | Yes |
 | Soundboard | Yes | Yes |
