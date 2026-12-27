@@ -28,6 +28,7 @@
 - [License](#license)
 - [Credits](#credits)
 - [Support](#support)
+- [Why? (design decisions)](#why-design-decisions)
 
 ---
 
