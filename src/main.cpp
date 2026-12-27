@@ -51,7 +51,7 @@ using Clock = std::chrono::steady_clock;
 //  is built from these at runtime)
 // ============================================================
 #define APP_NAME    "AEC Client"
-#define APP_VERSION "1.15.2"
+#define APP_VERSION "1.15.3"
 
 // ============================================================
 //  Single-instance protection
@@ -270,6 +270,9 @@ std::vector<int> g_outDisplayIndices;
 int  g_micIndex = 0, g_refIndex = 0, g_outIndex = 0;
 bool g_listenToSelf = false;  // self-monitor: route cleaned mic to Speaker Reference instead of Output
 bool g_stealthOutput = false;  // exclusive-mode output, invisible to process-loopback capture
+bool g_stealthIntent = false;  // user requested stealth (tick state)
+int  g_outChannels = 1;       // channels of the output device (1 or 2)
+ma_format g_outFormat = ma_format_s16;  // format of the output device (s16 or f32)
 // Output selection (g_outIndex) saved when "Listen to myself" is
 // ticked, so unticking restores it (issue #3).
 static int g_outIndexBeforeSelf = -1;
@@ -304,8 +307,21 @@ static inline int frameSizeForRate(int sr) { return sr / 100; }
 // else the chain rate. Read at Start/device-open and per output tick;
 // the toggle restarts the stream, so it never changes mid-callback.
 static inline int OutRate() {
+    // Stealth output requires 48 kHz for exclusive mode.
+    if (g_stealthOutput) return 48000;
+    // NKF-AEC is 16 kHz only: disable high-band splice for it to
+    // avoid RefDelayProcess misalignment and downsampling artifacts.
+    if (g_selectedEngine.load() == ENGINE_NKF) return g_sampleRate.load();
     if (g_highbandEnabled.load()) return 48000;
     return g_sampleRate.load();
+}
+
+// Effective high-band: forced off for NKF (16 kHz only engine)
+static inline bool EffectiveHighband() {
+    // Stealth output requires 48 kHz output for exclusive mode.
+    if (g_stealthOutput) return true;
+    if (g_selectedEngine.load() == ENGINE_NKF) return false;
+    return g_highbandEnabled.load();
 }
 
 // Re-derive the chain rate from the stage selection. 48 kHz output is
@@ -316,7 +332,7 @@ static inline int OutRate() {
 static void SyncChainRate() {
     const int eng = g_selectedEngine.load();
     const bool force16 =
-        g_highbandEnabled.load() ||
+        (g_highbandEnabled.load() && eng != ENGINE_NKF) ||
         g_nsBackend.load() != 0 ||
         eng == ENGINE_DTLN || eng == ENGINE_NKF;
     g_sampleRateIndex = force16 ? 0 : 1;
@@ -1070,7 +1086,7 @@ void SaveSettings() {
        << (g_minimizeToTray ? 1 : 0) << "\n"
        << 0 << "\n"  // retired: voice gate enable (kept for file alignment)
        << (g_listenToSelf ? 1 : 0) << "\n"
-       << (g_stealthOutput ? 1 : 0) << "\n"
+       << (g_stealthIntent ? 1 : 0) << "\n"
        << (g_advancedOpen ? 1 : 0) << "\n"
        << 0 << "\n"  // retired: voice detector (kept for file alignment)
  << 0 << "\n"  // retired: notch flag (was custom-profile)
@@ -1141,7 +1157,7 @@ void LoadSettings() {
         int ls = 0;
         if (f >> ls) g_listenToSelf = (ls != 0);
         int so = 0;
-        if (f >> so) g_stealthOutput = (so != 0);
+        if (f >> so) { g_stealthIntent = (so != 0); g_stealthOutput = false; }
         // Config saved with "Listen to myself" on: the output
         // device is the Speaker Reference (your speakers). The
         // explicit Output selection is remembered so unticking
@@ -1237,7 +1253,9 @@ void LoadSettings() {
         if (f >> swRaw) {
             if (pgen >= 14) {
                 g_startWithWindows = (swRaw != 0);
+#ifdef _WIN32
                 SetStartWithWindows(g_startWithWindows);
+#endif
             }
         }
         // Slot 37: auto-start filtering (gen 13+).
@@ -1633,10 +1651,12 @@ static void EmitFading(int16_t* out, ma_uint32 frameCount) {
         for (ma_uint32 i = 0; i < frameCount; i++) {
             int16_t s = (i < (ma_uint32)g_lastOutLen) ? g_lastOutFrame[i] : 0;
             float fade = 1.0f - (float)i / (float)(frameCount ? frameCount : 1);
-            out[i] = clamp_s16((int)((float)s * fade));
+            int16_t v = clamp_s16((int)((float)s * fade));
+            if (g_outChannels == 2) { out[i*2] = v; out[i*2+1] = v; }
+            else out[i] = v;
         }
     } else {
-        memset(out, 0, frameCount * sizeof(int16_t));
+        memset(out, 0, frameCount * g_outChannels * sizeof(int16_t));
     }
     g_lastOutLen = 0;
     g_lastOutValid = false;
@@ -1648,7 +1668,7 @@ static void EmitFading(int16_t* out, ma_uint32 frameCount) {
 void mic_callback(ma_device*, void*, const void* pInput, ma_uint32 frameCount) {
     if (!pInput) return;
     const int16_t* in = (const int16_t*)pInput;
-    if (g_highbandEnabled.load()) {
+    if (EffectiveHighband()) {
         // Capture is 48 kHz here: store the raw high band, then
         // downsample 3:1 through the linear-phase FIR for the 16 kHz
         // engine (flat to 7.5 kHz, aliases below -76 dB). The phase
@@ -1670,18 +1690,39 @@ void loopback_callback(ma_device*, void*, const void* pInput, ma_uint32 frameCou
 static void FeedMonitor(const float* sb, int fs);
 
 void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCount) {
+    void* outRaw = pOutput;
     int16_t* out = (int16_t*)pOutput;
-    const bool hb = g_highbandEnabled.load();
+    const bool hb = EffectiveHighband();
     const int outRate = hb ? 48000 : g_sampleRate.load();
+    // Splice path: engine/lows run at g_sampleRate (16k), output is 48k.
     const int fsOut = frameSizeForRate(outRate);
-    if ((int)frameCount != fsOut) { EmitFading(out, frameCount); return; }
+    if ((int)frameCount != fsOut) {
+        // Device period differs from requested: hold last good frame (stereo-aware)
+        // instead of fading, to avoid a gap/glitch.
+        if (g_lastOutValid && g_lastOutLen > 0) {
+            for (ma_uint32 i = 0; i < frameCount; i++) {
+                int16_t v = (i < (ma_uint32)g_lastOutLen) ? g_lastOutFrame[i] : 0;
+                if (g_outChannels == 2) { out[i*2] = v; out[i*2+1] = v; }
+                else out[i] = v;
+            }
+        } else {
+            memset(out, 0, frameCount * g_outChannels * sizeof(int16_t));
+        }
+        // Convert s16 -> f32 if device is float format
+        if (g_outFormat == ma_format_f32) {
+            float* fout = (float*)outRaw;
+            for (int i = (int)(frameCount * g_outChannels) - 1; i >= 0; i--)
+                fout[i] = (float)((int16_t*)outRaw)[i] / 32768.0f;
+        }
+        return;
+    }
     int fs = frameSizeForRate(g_sampleRate.load());
 
     const size_t DRIFT_TARGET = (size_t)fs * 2;
     const size_t DRIFT_THRESHOLD = (size_t)fs / 16;
     if (g_micRing.available() > DRIFT_TARGET + DRIFT_THRESHOLD)
         g_micRing.skip(g_micRing.available() - DRIFT_TARGET);
-    if (g_highbandEnabled.load() &&
+    if (EffectiveHighband() &&
         g_micRing48.available() > (DRIFT_TARGET + DRIFT_THRESHOLD) * 3)
         g_micRing48.skip(g_micRing48.available() - DRIFT_TARGET * 3);
     if (g_refRing.available() > DRIFT_TARGET + DRIFT_THRESHOLD)
@@ -1704,15 +1745,22 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
         const float sbGainStarve = g_soundboardGain.load() * g_outputGain.load();
         bool anySb = false;
         for (int i = 0; i < fsOut; i++) {
-            out[i] = SoftLimit(sbStarve[i] * sbGainStarve);
+            int16_t v = SoftLimit(sbStarve[i] * sbGainStarve);
+            if (g_outChannels == 2) { out[i*2] = v; out[i*2+1] = v; }
+            else out[i] = v;
+            g_lastOutFrame[i] = v;
             if (sbStarve[i] != 0.0f) anySb = true;
         }
         if (anySb) {
-            memcpy(g_lastOutFrame, out, fsOut * sizeof(int16_t));
             g_lastOutLen = fsOut;
             g_lastOutValid = true;
         } else {
             EmitFading(out, frameCount);
+        }
+        if (g_outFormat == ma_format_f32) {
+            float* fout = (float*)outRaw;
+            for (int i = (int)(frameCount * g_outChannels) - 1; i >= 0; i--)
+                fout[i] = (float)((int16_t*)outRaw)[i] / 32768.0f;
         }
         return;
     }
@@ -1732,13 +1780,24 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
     // samples @16k of delay) while the loopback reference reaches it
     // through miniaudio's resampler (~1 sample). Delay the reference
     // to match, or the AEC sees a ~2 ms offset.
-    if (g_highbandEnabled.load())
+    if (EffectiveHighband())
         RefDelayProcess(refFrame, fs);
 
     if (g_engine.type == ENGINE_AEC3 && g_engine.aec3)
         Aec3CancelEcho(g_engine.aec3, micFrame, refFrame, cleanedFrame, fs);
-    else if (g_engine.type == ENGINE_NKF && g_engine.nkf)
+    else if (g_engine.type == ENGINE_NKF && g_engine.nkf) {
+        // Level diagnostic: log mic/ref RMS for NKF-AEC (helps diagnose
+        // robotic sound from level mismatch or silent ref).
+        static int _nkfDiagCounter = 0;
+        if (++_nkfDiagCounter >= 100) {  // ~1s at 10ms frames
+            _nkfDiagCounter = 0;
+            double micRms = 0, refRms = 0;
+            for (int i = 0; i < fs; i++) { micRms += (double)micFrame[i]*micFrame[i]; refRms += (double)refFrame[i]*refFrame[i]; }
+            micRms = sqrt(micRms / fs); refRms = sqrt(refRms / fs);
+            snprintf(g_statusText, 128, "NKF diag: micRMS=%.0f refRMS=%.0f", micRms, refRms);
+        }
         NkfProcess(g_engine.nkf, micFrame, refFrame, cleanedFrame, fs);
+    }
     else if (g_engine.type == ENGINE_DTLN && g_engine.dtln)
         DtlnProcess(g_engine.dtln, micFrame, refFrame, cleanedFrame, fs);
     else
@@ -1919,7 +1978,7 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
     float sbBuf[MAX_FRAME_SIZE];
     // fs == 160 in high-band mode (Reinit pins the chain to 16 kHz
     // while ticked); anything else falls through to the legacy path.
-    if (g_highbandEnabled.load() && fs == 160) {
+    if (EffectiveHighband() && fs == 160) {
         // High-band splice: 16 kHz chain output (processed lows)
         // upsampled to 48 kHz, plus the real high band (8-24 kHz) cut
         // from the original 48 kHz mic. Real highs, not synthesized.
@@ -2064,32 +2123,51 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
         FeedMonitor(sbBuf, fsOut);
         const float sbGain = g_soundboardGain.load() * g_outputGain.load();
         float gain = g_micGain.load() * g_outputGain.load();
-        const float hbMix = g_hbMix.load();
-        for (int i = 0; i < fsOut; i++)
-            out[i] = SoftLimit((nvOut[i] + high[i] * hbMix) * gain + sbBuf[i] * sbGain);
+        const float hbMix = g_stealthOutput ? 0.0f : g_hbMix.load();
+        for (int i = 0; i < fsOut; i++) {
+            int16_t _v = SoftLimit((nvOut[i] + high[i] * hbMix) * gain + sbBuf[i] * sbGain);
+            if (g_outChannels == 2) { out[i*2] = _v; out[i*2+1] = _v; }
+            else out[i] = _v;
+        }
     } else {
         MixSoundboard(sbBuf, fs, g_sampleRate.load());
         FeedMonitor(sbBuf, fs);
         const float sbGain = g_soundboardGain.load() * g_outputGain.load();
 
         float gain = g_micGain.load() * g_outputGain.load();
-        for (int i = 0; i < fs; i++)
-            out[i] = SoftLimit((float)cleanedFrame[i] * gain / 32768.0f
+        for (int i = 0; i < fs; i++) {
+            int16_t _v2 = SoftLimit((float)cleanedFrame[i] * gain / 32768.0f
                                + sbBuf[i] * sbGain);
-        for (int i = fs; i < fsOut; i++) out[i] = 0;
+            if (g_outChannels == 2) { out[i*2] = _v2; out[i*2+1] = _v2; }
+            else out[i] = _v2;
+        }
+        for (int i = fs; i < fsOut; i++) {
+            if (g_outChannels == 2) { out[i*2] = 0; out[i*2+1] = 0; }
+            else out[i] = 0;
+        }
     }
     // Out meter taps the final emitted frame (after high-band splice,
     // soundboard mix and limiter), so it reflects exactly what voice
     // apps receive via CABLE Input — including residual high-band clicks.
     {
         double acc = 0.0;
-        for (int i = 0; i < fsOut; i++) acc += (double)out[i] * out[i];
+        for (int i = 0; i < fsOut; i++) {
+            int16_t v = (g_outChannels == 2) ? out[i*2] : out[i];
+            acc += (double)v * v;
+        }
         g_last_out_rms = (float)sqrt(acc / (double)(fsOut > 0 ? fsOut : 1));
     }
     // Remember what we emitted for fail-open fades (mic starve etc).
-    memcpy(g_lastOutFrame, out, fsOut * sizeof(int16_t));
+    for (int i = 0; i < fsOut; i++)
+        g_lastOutFrame[i] = (g_outChannels == 2) ? out[i*2] : out[i];
     g_lastOutLen = fsOut;
     g_lastOutValid = true;
+    // Convert s16 -> f32 if device is float format
+    if (g_outFormat == ma_format_f32) {
+        float* fout = (float*)outRaw;
+        for (int i = (int)(fsOut * g_outChannels) - 1; i >= 0; i--)
+            fout[i] = (float)((int16_t*)outRaw)[i] / 32768.0f;
+    }
 }
 
 // ============================================================
@@ -2199,7 +2277,7 @@ void StartMonitor() {
     // output (and the soundboard mix fed to the monitor) is 48 kHz,
     // so the monitor device must match the output rate, not the
     // chain rate — otherwise the fed frames are the wrong length.
-    const int sr = g_highbandEnabled.load() ? 48000 : g_sampleRate.load();
+    const int sr = EffectiveHighband() ? 48000 : g_sampleRate.load();
     g_monitorRate = sr;
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
     cfg.playback.format    = ma_format_s16;
@@ -2356,6 +2434,26 @@ void StartAEC() {
         g_refIndex >= 0 && g_refIndex < (int)g_playbackDevices.size()) {
         outIdx = g_refIndex;
     }
+    g_stealthOutput = g_stealthIntent;
+    // Stealth exclusive mode conflicts with "Listen to myself" (both need
+    // the same device in shared mode for loopback capture). Disable it.
+    if (g_stealthOutput && g_listenToSelf) {
+        g_stealthOutput = false;
+        snprintf(g_statusText, 128, "Stealth disabled with Listen to myself");
+    }
+    // Exclusive mode needs the output device rate == device native rate.
+    // With high-band splice (or stealth-forced high-band), the output
+    // runs at 48 kHz, so 16k-only engines CAN use exclusive mode.
+    // Only disable for Off (passthrough, no AEC) and when the output
+    // rate doesn't match the device's native 48 kHz.
+    const int engNow = (EngineType)g_selectedEngine.load();
+    const bool engineOff = (engNow == ENGINE_OFF);
+    // Stealth forces high-band (48k output) for 16k engines, so they
+    // can use exclusive mode. Only Off (passthrough) is excluded.
+    if (g_stealthOutput && engineOff) {
+        g_stealthOutput = false;
+        snprintf(g_statusText, 128, "Stealth: shared mode (no exclusive for this engine)");
+    }
     // Without VB-CABLE installed/enabled there is nowhere to send
     // the cleaned mic (when Listen to myself is off), so refuse
     // to start with a pointer at the fix.
@@ -2368,12 +2466,37 @@ void StartAEC() {
     ReinitEngine();
 
     if (g_engine.type == ENGINE_NKF && !g_engine.nkf) {
-        snprintf(g_statusText, 128, "Failed to load NKF model");
-        return;
+        // Guard: NKF failed to load. Retry once (possibly without
+        // stealth if it was enabled, to avoid resource contention).
+        if (g_stealthOutput) {
+            g_stealthOutput = false;
+            snprintf(g_statusText, 128, "NKF load failed - retrying without stealth");
+            ReinitEngine();
+        } else {
+            snprintf(g_statusText, 128, "NKF load failed - retrying");
+            ReinitEngine();
+        }
+        if (!g_engine.nkf) {
+            snprintf(g_statusText, 128, "Failed to load NKF model");
+            return;
+        }
     }
     if (g_engine.type == ENGINE_DTLN && !g_engine.dtln) {
-        snprintf(g_statusText, 128, "Failed to load DTLN model");
-        return;
+        // Guard: DTLN failed to load. Retry once (possibly without
+        // stealth if it was enabled, to avoid resource contention).
+        if (g_stealthOutput) {
+            g_stealthOutput = false;
+            snprintf(g_statusText, 128, "DTLN load failed - retrying without stealth");
+            ReinitEngine();
+        } else {
+            // Retry once even without stealth (intermittent load failure)
+            snprintf(g_statusText, 128, "DTLN load failed - retrying");
+            ReinitEngine();
+        }
+        if (!g_engine.dtln) {
+            snprintf(g_statusText, 128, "Failed to load DTLN model");
+            return;
+        }
     }
     if (g_engine.type == ENGINE_AEC3 && !g_engine.aec3) {
         snprintf(g_statusText, 128, "Failed to load AEC3 engine");
@@ -2405,8 +2528,8 @@ void StartAEC() {
     ma_device_config micCfg = ma_device_config_init(ma_device_type_capture);
     micCfg.capture.format = ma_format_s16;
     micCfg.capture.channels = 1;
-    micCfg.sampleRate = g_highbandEnabled.load() ? 48000 : sr;
-    micCfg.periodSizeInFrames = g_highbandEnabled.load() ? 480 : fs;
+    micCfg.sampleRate = EffectiveHighband() ? 48000 : sr;
+    micCfg.periodSizeInFrames = EffectiveHighband() ? 480 : fs;
     micCfg.performanceProfile = ma_performance_profile_low_latency;
     micCfg.dataCallback = mic_callback;
     micCfg.capture.pDeviceID = &g_captureDevices[g_micIndex].id;
@@ -2422,15 +2545,82 @@ void StartAEC() {
 
     ma_device_config outCfg = ma_device_config_init(ma_device_type_playback);
     outCfg.playback.format = ma_format_s16;
-    outCfg.playback.channels = 1;
+    outCfg.playback.channels = g_stealthOutput ? 2 : 1;
     outCfg.sampleRate = OutRate();
+    // Always request a period that matches the chain rate. In exclusive mode
+    // the device may pick its own (0), but that can change frameCount and
+    // the callback's fixed-size buffers cause crackling/glitching. So we
+    // request the low-latency frame count explicitly in both modes.
     outCfg.periodSizeInFrames = frameSizeForRate(OutRate());
     outCfg.performanceProfile = ma_performance_profile_low_latency;
     outCfg.dataCallback = output_callback;
     outCfg.playback.pDeviceID = &g_playbackDevices[outIdx].id;
+
     if (g_stealthOutput)
         outCfg.playback.shareMode = ma_share_mode_exclusive;
 
+    // Exclusive mode needs an exact native-format match (no SRC/conversion).
+    // Query the device's native formats and require 16-bit; otherwise fall
+    // back to shared mode to avoid crackling.
+    if (g_stealthOutput) {
+        ma_device_info info;
+        if (ma_context_get_device_info(&g_context, ma_device_type_playback,
+                &g_playbackDevices[outIdx].id, &info) == MA_SUCCESS &&
+            info.nativeDataFormatCount > 0) {
+            // Iterate through all native formats to find s16 or f32 at exact rate
+            ma_format nf = ma_format_unknown;
+            ma_uint32 nc = 0;
+            ma_uint32 nsr = 0;
+            // Prefer s16, then f32
+            for (int pass = 0; pass < 2; pass++) {
+                ma_format targetFmt = (pass == 0) ? ma_format_s16 : ma_format_f32;
+                for (ma_uint32 fi = 0; fi < info.nativeDataFormatCount; fi++) {
+                    if (info.nativeDataFormats[fi].format == targetFmt &&
+                        info.nativeDataFormats[fi].sampleRate == (ma_uint32)OutRate() &&
+                        info.nativeDataFormats[fi].channels >= 1) {
+                        nf = info.nativeDataFormats[fi].format;
+                        nc = info.nativeDataFormats[fi].channels;
+                        nsr = info.nativeDataFormats[fi].sampleRate;
+                        break;
+                    }
+                }
+                if (nf != ma_format_unknown) break;
+            }
+            // If no exact rate match, try any format at any rate
+            if (nf == ma_format_unknown) {
+                for (int pass = 0; pass < 2; pass++) {
+                    ma_format targetFmt = (pass == 0) ? ma_format_s16 : ma_format_f32;
+                    for (ma_uint32 fi = 0; fi < info.nativeDataFormatCount; fi++) {
+                        if (info.nativeDataFormats[fi].format == targetFmt &&
+                            info.nativeDataFormats[fi].channels >= 1) {
+                            nf = info.nativeDataFormats[fi].format;
+                            nc = info.nativeDataFormats[fi].channels;
+                            nsr = info.nativeDataFormats[fi].sampleRate;
+                            break;
+                        }
+                    }
+                    if (nf != ma_format_unknown) break;
+                }
+            }
+            if (nf == ma_format_unknown || nc == 0 || nsr == 0) {
+                g_stealthOutput = false;
+                snprintf(g_statusText, 128, "Stealth unsupported device format");
+            } else if ((int)nsr != OutRate()) {
+                g_stealthOutput = false;
+                snprintf(g_statusText, 128, "Stealth needs %d Hz (current %d)", (int)nsr, OutRate());
+            } else {
+                outCfg.playback.format = nf;
+                outCfg.playback.channels = (nc >= 2) ? 2 : 1;
+                outCfg.sampleRate = nsr;
+                outCfg.periodSizeInFrames = frameSizeForRate(OutRate());
+                outCfg.playback.shareMode = ma_share_mode_exclusive;
+                g_outFormat = nf;
+                g_outChannels = (nc >= 2) ? 2 : 1;
+            }
+        }
+    }
+    g_outFormat = ma_format_s16;  // default; updated in exclusive path
+    g_outChannels = outCfg.playback.channels;
     if (ma_device_init(&g_context, &micCfg,  &g_micDevice) != MA_SUCCESS) {
         snprintf(g_statusText, 128, "Failed to init mic");
         return;
@@ -2444,8 +2634,12 @@ void StartAEC() {
         // Exclusive/stealth mode may be unsupported by the device: fall back
         // to shared mode (mono) so audio still works.
         if (g_stealthOutput) {
+            // exclusive init failed; latch off and explain
             outCfg.playback.shareMode = ma_share_mode_shared;
             outCfg.playback.channels = 1;
+            outCfg.playback.format = ma_format_s16;
+            g_outFormat = ma_format_s16;
+            g_outChannels = 1;
             if (ma_device_init(&g_context, &outCfg, &g_outputDevice) != MA_SUCCESS) {
                 snprintf(g_statusText, 128, "Failed to init output");
                 ma_device_uninit(&g_micDevice);
@@ -2453,7 +2647,7 @@ void StartAEC() {
                 return;
             }
             g_stealthOutput = false;  // latched off for this run
-            snprintf(g_statusText, 128, "Stealth fallback: enable Exclusive Mode in Sound > CABLE Input > Advanced");
+            snprintf(g_statusText, 128, "Stealth fallback: enable Exclusive Mode in Sound > CABLE Input > Advanced (or check the status)");
         } else {
             snprintf(g_statusText, 128, "Failed to init output");
             ma_device_uninit(&g_micDevice);
@@ -2484,7 +2678,7 @@ void StartAEC() {
         return;
     }
 
-    if (g_highbandEnabled.load()) {
+    if (EffectiveHighband()) {
         g_hbDelay.reset();
         HbNsInit(g_hbNs);
         g_hbVadGain = 1.0f;
@@ -2511,15 +2705,19 @@ void StartAEC() {
     if (g_engine.gtcrn && GtcrnReady(g_engine.gtcrn)) nsTag = " + GTCRN";
     else if (g_engine.hush && HushReady(g_engine.hush)) nsTag = " + Hush";
     else if (g_engine.ns) nsTag = " + DTLN-NS";
-    const bool hbLive = g_highbandEnabled.load();
+    const bool hbLive = EffectiveHighband();
     if (hbLive)
-        snprintf(g_statusText, 128, "Running (16000->48000 Hz, %s%s + HiBand)%s%s",
+        snprintf(g_statusText, 128, "Running (16000->48000 Hz, %s%s + HiBand)%s%s%s ch=%d",
                  engineName, nsTag, g_listenToSelf ? " [monitor]" : "",
-                 g_stealthOutput ? " [stealth]" : "");
+                 g_stealthOutput ? " [stealth]" : "",
+                 (g_stealthIntent && !g_stealthOutput) ? " [stealth-shared]" : "",
+                 g_outChannels);
     else
-        snprintf(g_statusText, 128, "Running (%d Hz, %s%s)%s%s", OutRate(), engineName,
+        snprintf(g_statusText, 128, "Running (%d Hz, %s%s)%s%s%s ch=%d", OutRate(), engineName,
                  nsTag, g_listenToSelf ? " [monitor]" : "",
-                 g_stealthOutput ? " [stealth]" : "");
+                 g_stealthOutput ? " [stealth]" : "",
+                 (g_stealthIntent && !g_stealthOutput) ? " [stealth-shared]" : "",
+                 g_outChannels);
 }
 
 void StopAEC() {
@@ -2529,6 +2727,7 @@ void StopAEC() {
     ma_device_uninit(&g_loopbackDevice);
     ma_device_uninit(&g_outputDevice);
     g_isRunning = false;
+    g_stealthOutput = false;   // recompute from intent on next StartAEC
     // Audio callbacks are dead (devices uninited) — reset soundboard state
     // so a playing pad's voice, queued requests, and indicators don't
     // survive Stop and resume mid-file on the next Start.
@@ -2688,7 +2887,9 @@ void DrawDevicesSection() {
     }
 
     ImGui::Spacing();
-    if (ImGui::Checkbox("Stealth output (exclusive mode)", &g_stealthOutput)) {
+    if (ImGui::Checkbox("Stealth output (exclusive mode)", &g_stealthIntent)) {
+        g_stealthOutput = g_stealthIntent;
+        SyncChainRate();
         SaveSettings();
         snprintf(g_statusText, 128, g_stealthOutput ? "Stealth output: ON (exclusive)"
                                                     : "Stealth output: OFF (shared)");
@@ -2753,7 +2954,7 @@ void DrawEngineSection() {
     ImGui::SetNextItemWidth(-1);
 
     const char* rates[] = { "16000", "48000" };
-    if (g_highbandEnabled.load()) {
+    if (EffectiveHighband()) {
         ImGui::TextDisabled("16000 (fixed by High-band splice; 48k out)");
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip(
@@ -3102,7 +3303,7 @@ void DrawAudioTab() {
     // Quick status: plain-language summary of what's running.
     {
         const int nsb = g_nsBackend.load();
-        const bool hb = g_highbandEnabled.load();
+        const bool hb = EffectiveHighband();
         const char* engine = PROFILES[g_profileIndex].name;
         const char* nsName = (nsb == 0) ? "no noise suppression" :
                             (nsb == 1) ? "DTLN-NS" :
@@ -3198,7 +3399,9 @@ void DrawAppearanceTab() {
     bool sw = g_startWithWindows;
     if (ImGui::Checkbox("Start with Windows", &sw)) {
         g_startWithWindows = sw;
+#ifdef _WIN32
         SetStartWithWindows(sw);
+#endif
         SaveSettings();
     }
     if (ImGui::IsItemHovered())
@@ -3597,14 +3800,19 @@ void DrawUI() {
 static void CrashLog(const char* what) {
     FILE* f = fopen("aec_crash.txt", "a");
     if (f) {
+#ifdef _WIN32
         SYSTEMTIME st;
         GetSystemTime(&st);
         fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d %s\n",
                 st.wYear, st.wMonth, st.wDay,
                 st.wHour, st.wMinute, st.wSecond, what);
+#else
+        fprintf(f, "%s\n", what);
+#endif
         fclose(f);
     }
 }
+#ifdef _WIN32
 static void CrashOnTerminate() {
     CrashLog("std::terminate: uncaught exception in the audio thread");
     std::abort();
@@ -3618,7 +3826,9 @@ static LONG CrashOnUnhandledException(LPEXCEPTION_POINTERS ep) {
     CrashLog(buf);
     return EXCEPTION_EXECUTE_HANDLER;
 }
+#endif
 
+#ifdef _WIN32
 // ============================================================
 //  Start-with-Windows (registry)
 // ============================================================
@@ -3654,6 +3864,10 @@ static bool IsStartWithWindows() {
     RegCloseKey(hKey);
     return found;
 }
+#else
+static void SetStartWithWindows(bool) {}
+static bool IsStartWithWindows() { return false; }
+#endif
 
 int main(int, char**) {
 #ifdef _WIN32
@@ -3682,8 +3896,10 @@ int main(int, char**) {
     // has something to report. (set_terminate takes a non-capturing
     // function pointer, so the handlers are plain functions — defined
     // at file scope above main().)
+#ifdef _WIN32
     std::set_terminate(CrashOnTerminate);
     SetUnhandledExceptionFilter(CrashOnUnhandledException);
+#endif
     // High-band resampler prototype: pure computation, no allocation.
     // Must run before any audio device starts (ReinitEngine uses it).
     rs::Init();
@@ -3735,7 +3951,11 @@ int main(int, char**) {
     LoadSettings();     // loads g_minimizeToTray too
     // Sync start-with-Windows with registry (in case it was
     // changed externally or registry was cleared).
+#ifdef _WIN32
     g_startWithWindows = IsStartWithWindows();
+#else
+    g_startWithWindows = false;
+#endif
     if (g_wallpaperIndex >= (int)g_wallpaperNames.size()) g_wallpaperIndex = 0;
     LoadWallpaperByIndex(g_wallpaperIndex);
 
@@ -3751,6 +3971,7 @@ int main(int, char**) {
         if (!g_isRunning) {
             // Auto-start failed (e.g., device missing). Show tray
             // notification if available.
+#ifdef _WIN32
             if (g_minimizeToTray && g_trayIconActive) {
                 // Balloon notification
                 g_nid.uFlags |= NIF_INFO;
@@ -3762,12 +3983,15 @@ int main(int, char**) {
                 Shell_NotifyIconW(NIM_MODIFY, &g_nid);
                 g_nid.uFlags &= ~NIF_INFO;
             }
+#endif
         }
     }
 
     // If started with Windows, minimize to tray on launch.
     if (g_startWithWindows && g_minimizeToTray) {
+#ifdef _WIN32
         MinimizeToTray();
+#endif
     }
 
     while (!glfwWindowShouldClose(window)) {

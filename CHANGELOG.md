@@ -5,6 +5,60 @@ All notable changes to AEC Client are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.3] - 2026-12-26
+
+### Fixed
+
+- **NKF-AEC robotic/glitchy sound**: disabled high-band splice for NKF-AEC
+  (forced pure 16 kHz, no RefDelayProcess misalignment). Increased TDC
+  grace period from 3s to 6s. Added mic/ref RMS level diagnostic.
+
+- **Stealth output exclusive mode**: stealth now forces high-band (48k output)
+  so exclusive mode works even with 16k-only engines (NKF/DTLN). Fixed
+  `periodSizeInFrames` in exclusive mode (was 0, causing crackling). High-band
+  content silenced in stealth mode (hbMix=0) so output sounds like 16k.
+
+- **DTLN/NKF model loading**: added retry guards (retry once, optionally
+  without stealth) to handle intermittent load failures.
+
+- **#ifdef _WIN32 guards**: wrapped Windows-only API calls
+  (Shell_NotifyIconW, MinimizeToTray, RegOpenKeyExA, SYSTEMTIME, etc.)
+  in proper guards for cross-platform compilation.
+
+### Changed
+
+- **Build scripts**: auto-detect Rust toolchain in MSYS2, `--tail` flag
+  for build log, increased failure tail from 30 to 50 lines.
+
+- **Prototype (Slint UI)**: ported from LVGL to Slint. Clean Mic hero
+  layout with Voice/Cleaning/Settings tabs. Engine rate toggle (48k/16k)
+  with dynamic hide/show. Device info bar, dock with mic/monitoring buttons.
+  Pop-up menus for device selection.
+
+### Added
+
+- **High-band splice silencing in stealth mode**: high-band content
+  silenced (hbMix=0) so output sounds like 16k while maintaining 48k
+  for exclusive mode compatibility.
+
+## [1.15.2] - 2026-12-24
+
+### Added
+
+- **Stealth output (exclusive mode)**: new Settings checkbox opens output
+  device in exclusive mode so process-loopback capture (KOOK/Oopz/Discord
+  screen share) no longer picks up the cleaned mic stream, while
+  CABLE Output still receives it. Falls back to shared mode if the device
+  rejects exclusive mode.
+
+- **#ifdef _WIN32 guards**: wrapped Windows-only API calls
+  (Shell_NotifyIconW, MinimizeToTray, RegOpenKeyExA, etc.) in proper
+  guards for cross-platform compilation.
+
+### Changed
+
+- **Build scripts**: auto-detect Rust toolchain, `--tail` flag for build log
+
 ## [1.15.2] - 2026-12-24
 
 ### Added
