@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **CPU optimizations**: freeze ImGui render loop when window is hidden/minimized;
+  disable ORT thread spinning (`allow_spinning=0`) on all ONNX sessions.
+  DTLN-AEC Model 2 skip was tested and reverted (marginal CPU savings,
+  quality loss not worth it).
+
 - **Build scripts**: auto-detect Rust toolchain in MSYS2, `--tail` flag
   for build log, increased failure tail from 30 to 50 lines.
 
