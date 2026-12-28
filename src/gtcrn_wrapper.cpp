@@ -143,6 +143,7 @@ GtcrnHandle* GtcrnNew(const char* modelPath) {
         opts.SetInterOpNumThreads(1);
         opts.SetGraphOptimizationLevel(
             GraphOptimizationLevel::ORT_ENABLE_ALL);
+        opts.AddConfigEntry("session.intra_op.allow_spinning", "0");
         // Windows ONNX Runtime requires wide-string paths (same
         // conversion as third_party/REAL_TIME_NKF_AEC/c/NKFImpl.h).
         std::wstring widePath(modelPath, modelPath + strlen(modelPath));

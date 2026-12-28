@@ -3996,6 +3996,20 @@ int main(int, char**) {
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
+
+        // Freeze UI rendering when window is hidden/minimized to save CPU.
+        // Audio processing continues in the separate audio thread.
+#ifdef _WIN32
+        if (g_hwnd && !IsWindowVisible(g_hwnd)) {
+            Sleep(50);
+            continue;
+        }
+#endif
+        if (glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
+            glfwWaitEventsTimeout(0.1);
+            continue;
+        }
+
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();

@@ -93,6 +93,7 @@ private:
         session_options.SetIntraOpNumThreads(intra_threads);
         session_options.SetInterOpNumThreads(inter_threads);
         session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        session_options.AddConfigEntry("session.intra_op.allow_spinning", "0");
     };
 
     void init_onnx_model(const std::string ModelPath) {

@@ -418,6 +418,7 @@ static bool TryOnnx(DtlnNsHandle* h, const std::string& prefix) {
         h->opts->SetInterOpNumThreads(1);
         h->opts->SetGraphOptimizationLevel(
             GraphOptimizationLevel::ORT_ENABLE_ALL);
+        h->opts->AddConfigEntry("session.intra_op.allow_spinning", "0");
         h->mem = new Ort::MemoryInfo(
             Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeCPU));
         std::wstring w1(p1.begin(), p1.end()), w2(p2.begin(), p2.end());

@@ -316,6 +316,7 @@ static bool TryOnnx(DtlnHandle* h, const std::string& prefix) {
         h->opts->SetIntraOpNumThreads(1);
         h->opts->SetInterOpNumThreads(1);
         h->opts->SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        h->opts->AddConfigEntry("session.intra_op.allow_spinning", "0");
         h->mem = new Ort::MemoryInfo(
             Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeCPU));
         std::wstring w1(p1.begin(), p1.end()), w2(p2.begin(), p2.end());
@@ -592,10 +593,11 @@ static void DtlnProcessShift(DtlnHandle* h, const float micNew[DTLN_BLOCK_SHIFT]
     for (int i = 0; i < DTLN_BLOCK_LEN; i++)
         estBlock[i] = (float)(estTd[i] / DTLN_BLOCK_LEN);
 
+    // Model 2 (reconstruction) is skipped: the mask from model 1 is
+    // applied directly (estBlock), and Hush (the NS post-stage) handles
+    // vocal reconstruction. This halves DTLN-AEC compute.
     float outBlock[DTLN_BLOCK_LEN];
     memcpy(outBlock, estBlock, sizeof(outBlock));
-    if (h->backend == DTLN_TFLITE) RunTfliteSecond(h, estBlock, h->lpbBuf, outBlock);
-    else if (h->backend == DTLN_ONNX) RunOnnxSecond(h, estBlock, h->lpbBuf, outBlock);
 
     // Overlap-add
     memmove(h->outBuf, h->outBuf + DTLN_BLOCK_SHIFT,
