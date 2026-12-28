@@ -234,6 +234,7 @@ std::atomic<bool>  g_nsEnabled{ true };        // DTLN noise reduction (all engi
 // resets it.
 std::atomic<int>   g_nsBackend{ 2 };   // Hush default (best NS for keyboard)
 std::atomic<bool>  g_experimentalEngines{ false }; // show WebRTC AEC3 / NKF-AEC in the list
+std::atomic<bool>  g_experimentalNs{ false };       // show DTLN-NS / GTCRN NS backends in the list
 // High-band splice: capture mic at 48 kHz, process the low band (0-8k)
 // through the 16 kHz engine, then splice the untouched real high band
 // (8-24k) from the original 48 kHz mic onto the upsampled output.
@@ -1095,6 +1096,7 @@ void SaveSettings() {
         << 0 << "\n"  // retired: calibrated gate close threshold
         << 0 << "\n"  // retired: show-legacy-engines toggle
         << (g_experimentalEngines.load() ? 1 : 0) << "\n"  // experimental engines flag
+        << (g_experimentalNs.load() ? 1 : 0) << "\n"  // experimental NS backends flag
        << 0 << "\n"  // retired: nuked DEC-toggle slot
        << 14 << "\n"  // config gen (14: start-with-Windows slots 36-37; 13: de-esser)
       << 0 << "\n"  // retired: NKF WPE dereverb (kept for file alignment)
@@ -1338,6 +1340,16 @@ void LoadSettings() {
         // checkbox. Older files default OFF (DTLN only).
         if (pgen >= 8) g_experimentalEngines.store(expRaw != 0);
         else           g_experimentalEngines.store(false);
+        // Experimental NS backends (DTLN-NS / GTCRN) hidden by default
+        // (Hush is the only thing most users need).
+        int expNsRaw = 0;
+        if (f >> expNsRaw) g_experimentalNs.store(expNsRaw != 0);
+        else               g_experimentalNs.store(false);
+        // If persisted NS backend is hidden (DTLN-NS/GTCRN without the
+        // experimental flag), fall back to Hush.
+        if (!g_experimentalNs.load() &&
+            (g_nsBackend.load() == 1 || g_nsBackend.load() == 3))
+            g_nsBackend.store(2);
         // If the persisted engine is hidden (NKF-AEC without the
         // experimental flag), fall back to DTLN so the selection can't
         // be left on an engine that isn't in the list. WebRTC AEC3 is
@@ -3151,11 +3163,18 @@ void DrawAudioTab() {
                 "GTCRN - hiss + keyboard (needs gtcrn_simple.onnx).");
         ImGui::RadioButton("Off", &nsb, 0);
         ImGui::SameLine();
-        ImGui::RadioButton("DTLN-NS", &nsb, 1);
-        ImGui::SameLine();
         ImGui::RadioButton("Hush (default)", &nsb, 2);
-        ImGui::SameLine();
-        ImGui::RadioButton("GTCRN", &nsb, 3);
+        if (g_experimentalNs.load()) {
+            ImGui::SameLine();
+            ImGui::RadioButton("DTLN-NS", &nsb, 1);
+            ImGui::SameLine();
+            ImGui::RadioButton("GTCRN", &nsb, 3);
+        }
+        // Fallback: if NS backend is hidden, switch to Hush
+        if (!g_experimentalNs.load() && (nsb == 1 || nsb == 3)) {
+            nsb = 2;
+            g_nsBackend.store(nsb);
+        }
         if (nsb != prevNsb) {
             g_nsBackend.store(nsb);
             g_nsEnabled.store(nsb != 0);
@@ -3436,6 +3455,21 @@ void DrawAppearanceTab() {
             g_selectedEngine.store(ENGINE_DTLN);
             SyncStagePrefsToEngine();
             g_profileIndex = 0;
+        }
+        SaveSettings();
+        if (g_isRunning) { StopAEC(); StartAEC(); }
+    }
+    // Experimental NS backends: DTLN-NS and GTCRN are hidden by
+    // default (Hush is the only thing most users need). Tick this
+    // to show them.
+    bool expNs = g_experimentalNs.load();
+    if (ImGui::Checkbox("Show other NS backends", &expNs)) {
+        g_experimentalNs.store(expNs);
+        if (!expNs) {
+            // Hiding them: fall back to Hush so the selection can't be
+            // left on a backend that is no longer in the list.
+            g_nsBackend.store(2);
+            g_nsEnabled.store(true);
         }
         SaveSettings();
         if (g_isRunning) { StopAEC(); StartAEC(); }
