@@ -1,6 +1,6 @@
 # AEC Client
 
-> Speech enhancement for Windows: acoustic echo cancellation + noise suppression → clean virtual mic for Discord, Zoom, Teams, and other voice apps.
+> Real-time speech enhancement for Windows: acoustic echo cancellation + noise suppression → clean virtual mic for Discord, Zoom, Teams, and other voice apps.
 
 | ![Desktop app](screenshots/main.png) | ![Web UI](screenshots/web-ui.png) |
 |---|---|
