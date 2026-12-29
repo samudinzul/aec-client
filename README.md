@@ -154,7 +154,7 @@ MIT. See [LICENSE](LICENSE).
 
 ## Credits
 
-- WebRTC AEC3 (Google), DTLN (Nils L. Westhausen), NKF-AEC (Ziteng Wang et al.), GTCRN, Hush (a2heng), VB-CABLE (Vincent Burel), miniaudio, ImGui, ONNX Runtime, TFLite.
+- WebRTC AEC3 (Google), DTLN (Nils L. Westhausen), NKF-AEC (Ziteng Wang et al.), GTCRN, Hush (pulp-vision), VB-CABLE (Vincent Burel), miniaudio, ImGui, ONNX Runtime, TFLite.
 
 ## Contributing
 
