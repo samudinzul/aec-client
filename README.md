@@ -34,13 +34,21 @@
 
 ## What It Does
 
-Routes your microphone through an echo canceller + noise suppressor, subtracts the sound from your speakers, and outputs a clean signal to a virtual audio cable (VB-CABLE). Any voice app can use that as its microphone.
+### The Problem
+
+When you use a microphone near your speakers (or headphones), your mic picks up the sound coming out of them — your voice app hears an echo of everything the other person says. This is the classic **acoustic echo** problem. It also happens with **earphone crosstalk** (electrical leakage between headphone channels) and **wiring issues** that let speaker audio bleed into the mic signal.
+
+### The Solution
+
+AEC Client routes your microphone through an **acoustic echo canceller (AEC)** that subtracts the speaker sound from the mic signal, plus a **noise suppressor (NS)** that removes background noise. The cleaned audio goes to a virtual audio cable (VB-CABLE), which any voice app can use as its microphone.
 
 ```
 Microphone ──┐
              ├─→ Engine → NS → VB-CABLE → Discord / Zoom / Teams
 Speakers ────┘   (AEC3 / NKF / DTLN)
 ```
+
+The result: your mic only captures your voice, not the echo, not the background noise.
 
 ---
 
