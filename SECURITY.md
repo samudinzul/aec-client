@@ -1,9 +1,5 @@
 # Security
 
-## What "zero false positives" means
-
-Rule zero: no build we ship may be flagged as malware by any antivirus — no virus/trojan labels, no heuristic warnings, no SmartScreen prompts. Not "low risk": zero.
-
 ## Desktop app (`aec_gui.exe`)
 
 The desktop app is an unsigned Windows program that bundles machine-learning runtimes (ONNX Runtime, TFLite). Because it is unsigned and uncommon, some antivirus engines flag it even though its behavior is clean. Known flags:

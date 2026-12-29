@@ -77,13 +77,13 @@ One combo selects the engine. The label always shows what runs.
 | **WebRTC AEC3** | WebRTC AEC3 → NS | 16/48 kHz | Strongest canceller (loud speakers, echoey room) |
 | **NKF-AEC** | NKF → NS | 16 kHz | Weak CPUs |
 
-Noise suppression (Off / DTLN-NS / Hush / GTCRN) is a radio for every engine and never resets when switching engines. AEC3 and NKF-AEC are hidden by default — tick **Show other AEC engines** to reveal them.
+Noise suppression (Off / DTLN-NS / Hush / GTCRN) is a radio for every engine and never resets when switching engines. AEC3, NKF-AEC, DTLN-NS and GTCRN are hidden by default — tick **Show other AEC engines** for the AEC ones and **Show other NS backends** for the NS ones.
 
 ---
 
 ## Features
 
-- **Noise suppression** — Off / DTLN-NS / Hush (default) / GTCRN. Fail-open: a broken stage passes audio through, never mutes.
+- **Noise suppression** — Off / DTLN-NS / Hush (default) / GTCRN (DTLN-NS and GTCRN hidden by default). Fail-open: a broken stage passes audio through, never mutes.
 - **High-band splice** — captures mic at 48 kHz, runs the 16 kHz engine on the low band, splices real 8–24 kHz highs back. Default on.
 - **Voice never cut** — soft limiter replaces hard clipping; fail paths fade, never mute.
 - **Low latency** — 30–40 ms round-trip
