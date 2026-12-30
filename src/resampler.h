@@ -142,7 +142,7 @@ struct Up3 {
                     acc += g_h[k] * hist[idx];
                     if (--idx < 0) idx = kHist - 1;
                 }
-                out[3 * i + p] = 3.0f * acc;
+                out[3 * i + p] = acc;
             }
             if (++pos == kHist) pos = 0;
         }
