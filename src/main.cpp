@@ -2147,8 +2147,11 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
         // splice (which the user disabled). This avoids the metallic
         // artifacts the splice introduces.
         if (g_stealthOutput && outRate != g_sampleRate.load()) {
+            // Feed monitor at the chain rate (16k), not the output rate.
+            float sbBuf16[MAX_FRAME_SIZE];
+            MixSoundboard(sbBuf16, fs, g_sampleRate.load());
+            FeedMonitor(sbBuf16, fs);
             MixSoundboard(sbBuf, fsOut, outRate);
-            FeedMonitor(sbBuf, fsOut);
             const float sbGain = g_soundboardGain.load() * g_outputGain.load();
             float gain = g_micGain.load() * g_outputGain.load();
             float nvOut[MAX_FRAME_SIZE];
@@ -3199,8 +3202,10 @@ void DrawAudioTab() {
             // 48 kHz output is the exp quality default. Every NS backend
             // is 16 kHz, so with the splice off a picked backend would
             // drop the output to 16 kHz. Turn the splice on so the output
-            // stays 48 kHz.
-            if (nsb != 0 && !g_highbandEnabled.load())
+            // stays 48 kHz — unless stealth is on, which already keeps
+            // the output at 48 kHz (exclusive mode) via upsampling, so
+            // the splice stays off and the user's choice is respected.
+            if (nsb != 0 && !g_highbandEnabled.load() && !g_stealthOutput)
                 g_highbandEnabled.store(true);
             SyncChainRate();
             SaveSettings();
