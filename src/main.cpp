@@ -2578,7 +2578,7 @@ void StartAEC() {
 
     ma_device_config outCfg = ma_device_config_init(ma_device_type_playback);
     outCfg.playback.format = ma_format_s16;
-    outCfg.playback.channels = g_stealthOutput ? 2 : 1;
+    outCfg.playback.channels = 1;  // mono: VB-CABLE exclusive mode works reliably with 1 ch
     outCfg.sampleRate = OutRate();
     // Always request a period that matches the chain rate. In exclusive mode
     // the device may pick its own (0), but that can change frameCount and
@@ -2643,12 +2643,12 @@ void StartAEC() {
                 snprintf(g_statusText, 128, "Stealth needs %d Hz (current %d)", (int)nsr, OutRate());
             } else {
                 outCfg.playback.format = nf;
-                outCfg.playback.channels = (nc >= 2) ? 2 : 1;
+                outCfg.playback.channels = 1;  // force mono in exclusive mode
                 outCfg.sampleRate = nsr;
                 outCfg.periodSizeInFrames = frameSizeForRate(OutRate());
                 outCfg.playback.shareMode = ma_share_mode_exclusive;
                 g_outFormat = nf;
-                g_outChannels = (nc >= 2) ? 2 : 1;
+                g_outChannels = 1;  // force mono
             }
         }
     }
