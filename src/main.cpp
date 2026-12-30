@@ -279,6 +279,7 @@ ma_format g_outFormat = ma_format_s16;  // format of the output device (s16 or f
 static int g_outIndexBeforeSelf = -1;
 bool g_isFirstRun = false;      // no config file at launch: newcomers start simple
 bool g_advancedOpen = false;    // Advanced collapse state (persisted)
+bool g_showVirtualDevices = false;   // show virtual devices (VoiceMeeter etc.) in mic/ref dropdowns
 int  g_engineIndex = 4, g_sampleRateIndex = 0, g_filterIndex = 0;  // 4 = ENGINE_DTLN; fresh = profile 0
 int  g_profileIndex = 0;         // active profile (PROFILES[])
 bool g_minimizeToTray   = true;   // UI state; behavior controlled via checkbox
@@ -1111,7 +1112,8 @@ void SaveSettings() {
       << (g_deEsserEnabled.load() ? 1 : 0) << "\n" // slot 35: de-esser
       << (g_startWithWindows ? 1 : 0) << "\n"      // slot 36: start with Windows
       << (g_autoStartFiltering ? 1 : 0) << "\n"    // slot 37: auto-start filtering
-      << (g_hbVadEnabled.load() ? 1 : 0) << "\n";  // slot 38: high-band VAD gate
+      << (g_hbVadEnabled.load() ? 1 : 0) << "\n"   // slot 38: high-band VAD gate
+      << (g_showVirtualDevices ? 1 : 0) << "\n";  // slot 39: show virtual devices
 }
 
 void LoadSettings() {
@@ -1267,6 +1269,9 @@ void LoadSettings() {
         // Slot 38: high-band VAD gate (default ON).
         int vadRaw = 1;
         if (f >> vadRaw) g_hbVadEnabled = (vadRaw != 0);
+        // Slot 39: show virtual devices (VoiceMeeter etc.).
+        int showVirtRaw = 0;
+        if (f >> showVirtRaw) g_showVirtualDevices = (showVirtRaw != 0);
         // "High Quality" was cut: generation-1 indices slide down
         // (2→Discord, 3→2, 4→3, 5→4). Running engine/rate are
         // separate fields, unaffected. Anything else lands on Discord.
@@ -2340,12 +2345,14 @@ void BuildDisplayIndices() {
     g_outDisplayIndices.clear();
 
     for (int i = 0; i < (int)g_captureDevices.size(); i++) {
-        if (!IsVirtualCableDevice(g_captureDevices[i].name))
-            g_micDisplayIndices.push_back(i);
+        if (IsVirtualCableDevice(g_captureDevices[i].name) && !g_showVirtualDevices)
+            continue;
+        g_micDisplayIndices.push_back(i);
     }
     for (int i = 0; i < (int)g_playbackDevices.size(); i++) {
-        if (!IsVirtualCableDevice(g_playbackDevices[i].name))
-            g_refDisplayIndices.push_back(i);
+        if (IsVirtualCableDevice(g_playbackDevices[i].name) && !g_showVirtualDevices)
+            continue;
+        g_refDisplayIndices.push_back(i);
     }
     for (int i = 0; i < (int)g_playbackDevices.size(); i++) {
         g_outDisplayIndices.push_back(i);
@@ -3501,6 +3508,21 @@ void DrawAppearanceTab() {
         ImGui::SetTooltip(
             "Off (default): the engine radio shows Off and DTLN-AEC 128.\n"
             "On: also shows WebRTC AEC3 and NKF-AEC.");
+
+    // Show virtual devices (VoiceMeeter etc.) in the "Your microphone"
+    // and "Your speakers" dropdowns. Off (default) hides CABLE/VB-Audio
+    // virtual devices (to prevent loops); On reveals them.
+    bool showVirt = g_showVirtualDevices;
+    if (ImGui::Checkbox("Show virtual devices", &showVirt)) {
+        g_showVirtualDevices = showVirt;
+        BuildDisplayIndices();   // rebuild display lists immediately
+        SaveSettings();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "On: also lists virtual devices (e.g. VoiceMeeter channels)\n"
+            "in the Mic and Speaker Reference dropdowns. Off (default)\n"
+            "hides CABLE/VB-Audio virtual devices.");
 }
 
 void DrawSoundboardTab() {

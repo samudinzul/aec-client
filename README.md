@@ -97,7 +97,7 @@ Noise suppression (Off / DTLN-NS / Hush / GTCRN) is a radio for every engine and
 - **Low latency** — 30–40 ms round-trip
 - **Selectable sample rate** (16 / 48 kHz)
 - **System tray** — runs in background
-- **Device filtering** — virtual cables hidden from Mic/Reference dropdowns
+- **Device filtering** — virtual cables hidden from Mic/Reference dropdowns by default; tick **Show virtual devices** to include them (e.g. VoiceMeeter channels).
 - **Live level meters** (post-stage signal)
 - **Clock-drift correction** — stable over long calls
 - **Wallpaper customization**, **Soundboard**, **Auto-save settings**, **Single-instance protection**, **Start with Windows**, **Auto-start filtering**
