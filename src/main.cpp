@@ -319,8 +319,7 @@ static inline int OutRate() {
 
 // Effective high-band: forced off for NKF (16 kHz only engine)
 static inline bool EffectiveHighband() {
-    // Stealth output requires 48 kHz output for exclusive mode.
-    if (g_stealthOutput) return true;
+    // NKF-AEC is 16 kHz only: disable high-band splice for it.
     if (g_selectedEngine.load() == ENGINE_NKF) return false;
     return g_highbandEnabled.load();
 }
@@ -1705,7 +1704,7 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
     void* outRaw = pOutput;
     int16_t* out = (int16_t*)pOutput;
     const bool hb = EffectiveHighband();
-    const int outRate = hb ? 48000 : g_sampleRate.load();
+    const int outRate = OutRate();
     // Splice path: engine/lows run at g_sampleRate (16k), output is 48k.
     const int fsOut = frameSizeForRate(outRate);
     if ((int)frameCount != fsOut) {
@@ -2142,20 +2141,39 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
             else out[i] = _v;
         }
     } else {
-        MixSoundboard(sbBuf, fs, g_sampleRate.load());
-        FeedMonitor(sbBuf, fs);
-        const float sbGain = g_soundboardGain.load() * g_outputGain.load();
+        // When stealth is on but high-band is off, the output device is
+        // 48 kHz (exclusive mode) but the chain runs at 16 kHz. Upsample
+        // the 16 kHz output to 48 kHz without running the high-band
+        // splice (which the user disabled). This avoids the metallic
+        // artifacts the splice introduces.
+        if (g_stealthOutput && outRate != g_sampleRate.load()) {
+            MixSoundboard(sbBuf, fsOut, outRate);
+            FeedMonitor(sbBuf, fsOut);
+            const float sbGain = g_soundboardGain.load() * g_outputGain.load();
+            float gain = g_micGain.load() * g_outputGain.load();
+            float nvOut[MAX_FRAME_SIZE];
+            g_up3.process(cleanedFrame, fs, nvOut);
+            for (int i = 0; i < fsOut; i++) {
+                int16_t _v = SoftLimit(nvOut[i] * gain + sbBuf[i] * sbGain);
+                if (g_outChannels == 2) { out[i*2] = _v; out[i*2+1] = _v; }
+                else out[i] = _v;
+            }
+        } else {
+            MixSoundboard(sbBuf, fs, g_sampleRate.load());
+            FeedMonitor(sbBuf, fs);
+            const float sbGain = g_soundboardGain.load() * g_outputGain.load();
 
-        float gain = g_micGain.load() * g_outputGain.load();
-        for (int i = 0; i < fs; i++) {
-            int16_t _v2 = SoftLimit((float)cleanedFrame[i] * gain / 32768.0f
-                               + sbBuf[i] * sbGain);
-            if (g_outChannels == 2) { out[i*2] = _v2; out[i*2+1] = _v2; }
-            else out[i] = _v2;
-        }
-        for (int i = fs; i < fsOut; i++) {
-            if (g_outChannels == 2) { out[i*2] = 0; out[i*2+1] = 0; }
-            else out[i] = 0;
+            float gain = g_micGain.load() * g_outputGain.load();
+            for (int i = 0; i < fs; i++) {
+                int16_t _v2 = SoftLimit((float)cleanedFrame[i] * gain / 32768.0f
+                                   + sbBuf[i] * sbGain);
+                if (g_outChannels == 2) { out[i*2] = _v2; out[i*2+1] = _v2; }
+                else out[i] = _v2;
+            }
+            for (int i = fs; i < fsOut; i++) {
+                if (g_outChannels == 2) { out[i*2] = 0; out[i*2+1] = 0; }
+                else out[i] = 0;
+            }
         }
     }
     // Out meter taps the final emitted frame (after high-band splice,
