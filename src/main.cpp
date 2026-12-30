@@ -2659,8 +2659,11 @@ void StartAEC() {
             }
         }
     }
-    g_outFormat = ma_format_s16;  // default; updated in exclusive path
     g_outChannels = outCfg.playback.channels;
+    if (!g_stealthOutput)
+        g_outFormat = ma_format_s16;  // non-stealth output is always s16
+    // (stealth sets g_outFormat = nf in the exclusive-success block, or
+    //  s16 in the shared fallback block — both paths handle it.)
     if (ma_device_init(&g_context, &micCfg,  &g_micDevice) != MA_SUCCESS) {
         snprintf(g_statusText, 128, "Failed to init mic");
         return;
