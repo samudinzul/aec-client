@@ -2561,6 +2561,7 @@ void StartAEC() {
     g_micRing.reset();
     g_refRing.reset();
     g_micRing48.reset();
+    g_up3.reset();   // stealth upsample path uses it even when HBS is off
 
     int sr = g_sampleRate.load();
     int fs = frameSizeForRate(sr);
