@@ -5,6 +5,23 @@ All notable changes to AEC Client are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Stealth output volume**: restored the 3x gain in the polyphase upsampler
+  (removed by mistake in an earlier commit) — stealth audio was 1/3 volume
+  (-9.5 dB). The high-band splice checkbox is now honored under stealth
+  (previously the high band was always muted with stealth on).
+
+- **Stealth shared-mode fallback**: after a failed exclusive open the output
+  device is re-initialized at the correct (non-stealth) sample rate so the
+  callback frame count matches (fixes repeated/stuttering audio).
+
+- **Show virtual devices** (issue #6): new checkbox to include virtual
+  devices (e.g. VoiceMeeter channels) in the Mic / Speaker Reference
+  dropdowns; off by default (CABLE/VB-Audio devices hidden).
+
 ## [1.15.3] - 2026-12-26
 
 ### Fixed
