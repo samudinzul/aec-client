@@ -2139,7 +2139,10 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
         FeedMonitor(sbBuf, fsOut);
         const float sbGain = g_soundboardGain.load() * g_outputGain.load();
         float gain = g_micGain.load() * g_outputGain.load();
-        const float hbMix = g_stealthOutput ? 0.0f : g_hbMix.load();
+        // The high-band splice checkbox decides whether the high band is
+        // mixed in — also under stealth (issue #7: keep the checkbox
+        // effective in stealth mode).
+        const float hbMix = g_hbMix.load();
         for (int i = 0; i < fsOut; i++) {
             int16_t _v = SoftLimit((nvOut[i] + high[i] * hbMix) * gain + sbBuf[i] * sbGain);
             if (g_outChannels == 2) { out[i*2] = _v; out[i*2+1] = _v; }
@@ -2678,10 +2681,17 @@ void StartAEC() {
         // Exclusive/stealth mode may be unsupported by the device: fall back
         // to shared mode (mono) so audio still works.
         if (g_stealthOutput) {
-            // exclusive init failed; latch off and explain
+            // exclusive init failed; latch off and explain. Latch first so
+            // OutRate() below returns the non-stealth rate that the output
+            // callback will use — otherwise the device is opened at 48 kHz
+            // while the callback expects the chain rate (frameCount mismatch
+            // → repeated frames / robotic audio).
+            g_stealthOutput = false;
             outCfg.playback.shareMode = ma_share_mode_shared;
             outCfg.playback.channels = 1;
             outCfg.playback.format = ma_format_s16;
+            outCfg.sampleRate = OutRate();
+            outCfg.periodSizeInFrames = frameSizeForRate(OutRate());
             g_outFormat = ma_format_s16;
             g_outChannels = 1;
             if (ma_device_init(&g_context, &outCfg, &g_outputDevice) != MA_SUCCESS) {
@@ -2690,7 +2700,6 @@ void StartAEC() {
                 ma_device_uninit(&g_loopbackDevice);
                 return;
             }
-            g_stealthOutput = false;  // latched off for this run
             snprintf(g_statusText, 128, "Stealth fallback: enable Exclusive Mode in Sound > CABLE Input > Advanced (or check the status)");
         } else {
             snprintf(g_statusText, 128, "Failed to init output");
