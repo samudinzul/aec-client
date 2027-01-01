@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.4-beta3] - 2026-12-30
+
+### Added
+
+- **Force mono in stealth mode** checkbox: user-configurable mono/stereo in stealth exclusive mode. Default off (uses device native channels). Tick on if stereo crackles on your system.
+
 ## [1.15.4-beta2] - 2026-12-30
 
 ### Fixed
