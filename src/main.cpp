@@ -51,7 +51,7 @@ using Clock = std::chrono::steady_clock;
 //  is built from these at runtime)
 // ============================================================
 #define APP_NAME    "AEC Client"
-#define APP_VERSION "1.15.4-beta2"
+#define APP_VERSION "1.15.4-beta3"
 
 // ============================================================
 //  Single-instance protection
@@ -280,6 +280,7 @@ static int g_outIndexBeforeSelf = -1;
 bool g_isFirstRun = false;      // no config file at launch: newcomers start simple
 bool g_advancedOpen = false;    // Advanced collapse state (persisted)
 bool g_showVirtualDevices = false;   // show virtual devices (VoiceMeeter etc.) in mic/ref dropdowns
+bool g_stealthMono = false;         // force mono in stealth/exclusive mode (some systems need it)
 int  g_engineIndex = 4, g_sampleRateIndex = 0, g_filterIndex = 0;  // 4 = ENGINE_DTLN; fresh = profile 0
 int  g_profileIndex = 0;         // active profile (PROFILES[])
 bool g_minimizeToTray   = true;   // UI state; behavior controlled via checkbox
@@ -1114,6 +1115,7 @@ void SaveSettings() {
       << (g_autoStartFiltering ? 1 : 0) << "\n"    // slot 37: auto-start filtering
       << (g_hbVadEnabled.load() ? 1 : 0) << "\n"   // slot 38: high-band VAD gate
       << (g_showVirtualDevices ? 1 : 0) << "\n";  // slot 39: show virtual devices
+      << (g_stealthMono ? 1 : 0) << "\n";  // slot 40: force mono in stealth mode
 }
 
 void LoadSettings() {
@@ -1272,6 +1274,9 @@ void LoadSettings() {
         // Slot 39: show virtual devices (VoiceMeeter etc.).
         int showVirtRaw = 0;
         if (f >> showVirtRaw) g_showVirtualDevices = (showVirtRaw != 0);
+        // Slot 40: force mono in stealth/exclusive mode.
+        int stealthMonoRaw = 0;
+        if (f >> stealthMonoRaw) g_stealthMono = (stealthMonoRaw != 0);
         // "High Quality" was cut: generation-1 indices slide down
         // (2→Discord, 3→2, 4→3, 5→4). Running engine/rate are
         // separate fields, unaffected. Anything else lands on Discord.
@@ -2653,17 +2658,18 @@ void StartAEC() {
                 g_stealthOutput = false;
                 snprintf(g_statusText, 128, "Stealth needs %d Hz (current %d)", (int)nsr, OutRate());
             } else {
-                // Use the device's native channel count (stereo if that's
-                // what the device reports) — matches v1.15.2 behaviour that
-                // worked on the reporter's machines. Fall back to mono in
-                // the shared-mode path below if exclusive init fails.
+                // Channel count: default to the device's native channels
+                // (stereo if supported, matches v1.15.2). Force mono only
+                // when the user ticks "Force mono in stealth mode" (some
+                // VB-CABLE setups crackle in stereo exclusive mode).
+                const int stealthCh = g_stealthMono ? 1 : ((nc >= 2) ? 2 : 1);
                 outCfg.playback.format = nf;
-                outCfg.playback.channels = (nc >= 2) ? 2 : 1;
+                outCfg.playback.channels = stealthCh;
                 outCfg.sampleRate = nsr;
                 outCfg.periodSizeInFrames = frameSizeForRate(OutRate());
                 outCfg.playback.shareMode = ma_share_mode_exclusive;
                 g_outFormat = nf;
-                g_outChannels = (nc >= 2) ? 2 : 1;
+                g_outChannels = stealthCh;
             }
         }
     }
@@ -2956,6 +2962,19 @@ void DrawDevicesSection() {
         ImGui::SetTooltip("Open the output device in exclusive mode so process-loopback\n"
                           "capture (screen-share audio) cannot pick up the cleaned mic.\n"
                           "Falls back to shared mode if the device rejects it.");
+
+    // Force mono in stealth/exclusive mode (some VB-CABLE setups crackle
+    // in stereo exclusive mode). Default off = use device native channels.
+    bool stealthMono = g_stealthMono;
+    if (ImGui::Checkbox("Force mono in stealth mode", &stealthMono)) {
+        g_stealthMono = stealthMono;
+        SaveSettings();
+        if (g_isRunning && g_stealthOutput) { StopAEC(); StartAEC(); }
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("On: force 1 channel in exclusive mode (fixes crackling\n"
+                          "on some VB-CABLE setups). Off (default): use the device's\n"
+                          "native channel count (stereo if supported).");
 
     ImGui::Spacing();
     if (ImGui::Checkbox("Listen to myself", &g_listenToSelf)) {

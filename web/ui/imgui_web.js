@@ -13,7 +13,7 @@
 
 let webImGuiUI = null;
 
-const APP_VERSION = 'v1.15.4-beta2';
+const APP_VERSION = 'v1.15.4-beta3';
 
 class WebImGuiUI {
     constructor() {
