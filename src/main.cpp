@@ -1114,7 +1114,7 @@ void SaveSettings() {
       << (g_startWithWindows ? 1 : 0) << "\n"      // slot 36: start with Windows
       << (g_autoStartFiltering ? 1 : 0) << "\n"    // slot 37: auto-start filtering
       << (g_hbVadEnabled.load() ? 1 : 0) << "\n"   // slot 38: high-band VAD gate
-      << (g_showVirtualDevices ? 1 : 0) << "\n";  // slot 39: show virtual devices
+      << (g_showVirtualDevices ? 1 : 0) << "\n"   // slot 39: show virtual devices
       << (g_stealthMono ? 1 : 0) << "\n";  // slot 40: force mono in stealth mode
 }
 
