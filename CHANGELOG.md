@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.4-beta2] - 2026-12-30
+
+### Fixed
+
+- **Stealth exclusive mode stereo**: reverted mono forcing to use the device's native channel count (stereo if supported), matching v1.15.2 behaviour that worked on reporter's machines. Mono is still used as fallback if stereo exclusive open fails.
+
 ## [1.15.4-beta1] - 2026-12-30
 
 ### Fixed
