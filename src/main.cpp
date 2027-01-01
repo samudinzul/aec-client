@@ -51,7 +51,7 @@ using Clock = std::chrono::steady_clock;
 //  is built from these at runtime)
 // ============================================================
 #define APP_NAME    "AEC Client"
-#define APP_VERSION "1.15.4-beta3"
+#define APP_VERSION "1.15.4-beta4"
 
 // ============================================================
 //  Single-instance protection
@@ -253,6 +253,22 @@ std::atomic<float> g_hbMix{ 1.0f };
 // there is no voice (and forced closed while the speakers are loud).
 std::atomic<bool> g_hbVadEnabled{ true };
 SpscRing<4096>     g_micRing48;
+// Output ASRC ring: the chain pumps finished mono frames (at the
+// output rate) into this ring; the device callback drains it with a
+// drift-matched fractional read. Exclusive-mode devices run on their
+// own clock (no engine resampling on top), so clock drift against the
+// engine-paced capture used to end in hard mic skips and starve-fades
+// = the stealth-mode crackle. The ring + fractional read absorbs any
+// period size and +-2% clock drift with zero discontinuities.
+SpscRing<4096>     g_outRing;
+// ASRC state (audio thread only). g_asrcSpeed is ring samples
+// consumed per output sample: 1.0 = matched clocks, trimmed by the
+// low-passed fill error so the ring stays centered (neither starves
+// into fade-gaps nor overflows into skips).
+static double g_asrcFrac  = 0.0;    // fractional ring sample carried across callbacks
+static float  g_asrcFilt  = 0.0f;   // low-passed post-consume ring fill
+static float  g_asrcSpeed = 1.0f;   // ring samples per output sample (drift trim)
+const int OUT_MAX = 8192;           // ASRC path cap per callback (~170 ms @ 48 kHz)
 // Diagnostics: the high-band VAD level (dBFS).
 // High-band delay (48 kHz samples): aligns the spliced high band with
 // the processed low band (AEC + NS latency).
@@ -1664,25 +1680,6 @@ static inline int16_t SoftLimit(float v) {
     return clamp_s16((int)(y * 32768.0f));
 }
 
-// Fail-open gap: emit the last good frame fading to silence instead of
-// a hard mute (10 ms of zeros is an audible click on every starve).
-// The fade lands at ~0, so a following gap may hard-zero inaudibly.
-static void EmitFading(int16_t* out, ma_uint32 frameCount) {
-    if (g_lastOutValid && g_lastOutLen > 0) {
-        for (ma_uint32 i = 0; i < frameCount; i++) {
-            int16_t s = (i < (ma_uint32)g_lastOutLen) ? g_lastOutFrame[i] : 0;
-            float fade = 1.0f - (float)i / (float)(frameCount ? frameCount : 1);
-            int16_t v = clamp_s16((int)((float)s * fade));
-            if (g_outChannels == 2) { out[i*2] = v; out[i*2+1] = v; }
-            else out[i] = v;
-        }
-    } else {
-        memset(out, 0, frameCount * g_outChannels * sizeof(int16_t));
-    }
-    g_lastOutLen = 0;
-    g_lastOutValid = false;
-}
-
 // ============================================================
 //  Audio callbacks
 // ============================================================
@@ -1710,35 +1707,13 @@ void loopback_callback(ma_device*, void*, const void* pInput, ma_uint32 frameCou
 // Defined with the monitor device, further down.
 static void FeedMonitor(const float* sb, int fs);
 
-void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCount) {
-    void* outRaw = pOutput;
-    int16_t* out = (int16_t*)pOutput;
-    const bool hb = EffectiveHighband();
-    const int outRate = OutRate();
-    // Splice path: engine/lows run at g_sampleRate (16k), output is 48k.
-    const int fsOut = frameSizeForRate(outRate);
-    if ((int)frameCount != fsOut) {
-        // Device period differs from requested: hold last good frame (stereo-aware)
-        // instead of fading, to avoid a gap/glitch.
-        if (g_lastOutValid && g_lastOutLen > 0) {
-            for (ma_uint32 i = 0; i < frameCount; i++) {
-                int16_t v = (i < (ma_uint32)g_lastOutLen) ? g_lastOutFrame[i] : 0;
-                if (g_outChannels == 2) { out[i*2] = v; out[i*2+1] = v; }
-                else out[i] = v;
-            }
-        } else {
-            memset(out, 0, frameCount * g_outChannels * sizeof(int16_t));
-        }
-        // Convert s16 -> f32 if device is float format
-        if (g_outFormat == ma_format_f32) {
-            float* fout = (float*)outRaw;
-            for (int i = (int)(frameCount * g_outChannels) - 1; i >= 0; i--)
-                fout[i] = (float)((int16_t*)outRaw)[i] / 32768.0f;
-        }
-        return;
-    }
-    int fs = frameSizeForRate(g_sampleRate.load());
-
+// One 10 ms chain frame -> one finished mono frame at the output
+// rate, pushed into g_outRing (the device callback fans channels
+// out). Everything downstream of the engine (NS, hygiene, AGC,
+// splice/upsample, soundboard, limiter) lives here. Runs in the
+// output device thread: producer and consumer are the same thread,
+// so the ring only ever moves between the two halves of a callback.
+static void ProduceChainFrame(int fs, int fsOut, int outRate) {
     const size_t DRIFT_TARGET = (size_t)fs * 2;
     const size_t DRIFT_THRESHOLD = (size_t)fs / 16;
     if (g_micRing.available() > DRIFT_TARGET + DRIFT_THRESHOLD)
@@ -1755,40 +1730,10 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
     // AEC. (CABLE-output sessions looked dead until sound played on
     // the speakers; monitor sessions never starved because they always
     // drive the speakers — same bug, masked.)
-    if (g_micRing.available() < (size_t)fs) {
-        // Mic starve is fail-open for the voice path, but the
-        // soundboard must keep going through it — a pad click should
-        // not glitch just because the mic hiccuped. Silence here
-        // still falls back to the fade so the gap stays inaudible.
-        float sbStarve[MAX_FRAME_SIZE];
-        MixSoundboard(sbStarve, fsOut, outRate);
-        FeedMonitor(sbStarve, fsOut);
-        const float sbGainStarve = g_soundboardGain.load() * g_outputGain.load();
-        bool anySb = false;
-        for (int i = 0; i < fsOut; i++) {
-            int16_t v = SoftLimit(sbStarve[i] * sbGainStarve);
-            if (g_outChannels == 2) { out[i*2] = v; out[i*2+1] = v; }
-            else out[i] = v;
-            g_lastOutFrame[i] = v;
-            if (sbStarve[i] != 0.0f) anySb = true;
-        }
-        if (anySb) {
-            g_lastOutLen = fsOut;
-            g_lastOutValid = true;
-        } else {
-            EmitFading(out, frameCount);
-        }
-        if (g_outFormat == ma_format_f32) {
-            float* fout = (float*)outRaw;
-            for (int i = (int)(frameCount * g_outChannels) - 1; i >= 0; i--)
-                fout[i] = (float)((int16_t*)outRaw)[i] / 32768.0f;
-        }
-        return;
-    }
-
     int16_t micFrame[MAX_FRAME_SIZE];
     int16_t refFrame[MAX_FRAME_SIZE];
     int16_t cleanedFrame[MAX_FRAME_SIZE];
+    int16_t fin[MAX_FRAME_SIZE];
     float   fltBuf[MAX_FRAME_SIZE];
     memset(cleanedFrame, 0, sizeof(cleanedFrame));
 
@@ -2148,11 +2093,8 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
         // mixed in — also under stealth (issue #7: keep the checkbox
         // effective in stealth mode).
         const float hbMix = g_hbMix.load();
-        for (int i = 0; i < fsOut; i++) {
-            int16_t _v = SoftLimit((nvOut[i] + high[i] * hbMix) * gain + sbBuf[i] * sbGain);
-            if (g_outChannels == 2) { out[i*2] = _v; out[i*2+1] = _v; }
-            else out[i] = _v;
-        }
+        for (int i = 0; i < fsOut; i++)
+            fin[i] = SoftLimit((nvOut[i] + high[i] * hbMix) * gain + sbBuf[i] * sbGain);
     } else {
         // When stealth is on but high-band is off, the output device is
         // 48 kHz (exclusive mode) but the chain runs at 16 kHz. Upsample
@@ -2160,58 +2102,179 @@ void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCoun
         // splice (which the user disabled). This avoids the metallic
         // artifacts the splice introduces.
         if (g_stealthOutput && outRate != g_sampleRate.load()) {
-            // Feed monitor at the chain rate (16k), not the output rate.
-            float sbBuf16[MAX_FRAME_SIZE];
-            MixSoundboard(sbBuf16, fs, g_sampleRate.load());
-            FeedMonitor(sbBuf16, fs);
+            // One mix serves output and monitor (both run at OutRate()
+            // here): mixing twice would advance soundboard pads at
+            // double speed (StartMonitor opens the monitor at
+            // OutRate() for exactly this reason).
             MixSoundboard(sbBuf, fsOut, outRate);
+            FeedMonitor(sbBuf, fsOut);
             const float sbGain = g_soundboardGain.load() * g_outputGain.load();
             float gain = g_micGain.load() * g_outputGain.load();
             float nvOut[MAX_FRAME_SIZE];
             g_up3.process(cleanedFrame, fs, nvOut);
-            for (int i = 0; i < fsOut; i++) {
-                int16_t _v = SoftLimit(nvOut[i] * gain + sbBuf[i] * sbGain);
-                if (g_outChannels == 2) { out[i*2] = _v; out[i*2+1] = _v; }
-                else out[i] = _v;
-            }
+            for (int i = 0; i < fsOut; i++)
+                fin[i] = SoftLimit(nvOut[i] * gain + sbBuf[i] * sbGain);
         } else {
             MixSoundboard(sbBuf, fs, g_sampleRate.load());
             FeedMonitor(sbBuf, fs);
             const float sbGain = g_soundboardGain.load() * g_outputGain.load();
 
             float gain = g_micGain.load() * g_outputGain.load();
-            for (int i = 0; i < fs; i++) {
-                int16_t _v2 = SoftLimit((float)cleanedFrame[i] * gain / 32768.0f
+            for (int i = 0; i < fs; i++)
+                fin[i] = SoftLimit((float)cleanedFrame[i] * gain / 32768.0f
                                    + sbBuf[i] * sbGain);
-                if (g_outChannels == 2) { out[i*2] = _v2; out[i*2+1] = _v2; }
-                else out[i] = _v2;
-            }
-            for (int i = fs; i < fsOut; i++) {
-                if (g_outChannels == 2) { out[i*2] = 0; out[i*2+1] = 0; }
-                else out[i] = 0;
-            }
+            for (int i = fs; i < fsOut; i++) fin[i] = 0;
         }
     }
-    // Out meter taps the final emitted frame (after high-band splice,
-    // soundboard mix and limiter), so it reflects exactly what voice
-    // apps receive via CABLE Input — including residual high-band clicks.
+    // Ship the finished frame into the output ring.
+    g_outRing.write(fin, (size_t)fsOut);
+}
+
+// Mic-starve frame: fail-open for pads — the soundboard keeps
+// flowing through mic gaps. With no pad sounding, push nothing and
+// let the consumer fade to silence (the old EmitFading contract).
+static void ProduceStarveFrame(int fsOut, int outRate) {
+    if (g_outRing.available() + (size_t)fsOut > g_outRing.capacity) return;
+    float sbStarve[MAX_FRAME_SIZE];
+    MixSoundboard(sbStarve, fsOut, outRate);
+    FeedMonitor(sbStarve, fsOut);
+    const float sbGainStarve = g_soundboardGain.load() * g_outputGain.load();
+    bool anySb = false;
+    int16_t fin[MAX_FRAME_SIZE];
+    for (int i = 0; i < fsOut; i++) {
+        fin[i] = SoftLimit(sbStarve[i] * sbGainStarve);
+        if (sbStarve[i] != 0.0f) anySb = true;
+    }
+    if (anySb) g_outRing.write(fin, (size_t)fsOut);
+}
+
+void output_callback(ma_device*, void* pOutput, const void*, ma_uint32 frameCount) {
+    if (frameCount == 0) return;
+    void* outRaw = pOutput;
+    int16_t* out = (int16_t*)pOutput;
+    const int outRate = OutRate();
+    const int fsOut = frameSizeForRate(outRate);
+    const int fs = frameSizeForRate(g_sampleRate.load());
+
+    // ---- produce: top the output ring up past this callback ------
+    // Any device period works: 480 (10 ms) consumes one chain frame,
+    // bigger periods consume several, smaller ones every other one.
+    const size_t want = (size_t)frameCount + (size_t)fsOut / 2 + 2;
+    while (g_outRing.available() < want
+        && g_micRing.available() >= (size_t)fs
+        && g_outRing.available() + (size_t)fsOut <= g_outRing.capacity)
+        ProduceChainFrame(fs, fsOut, outRate);
+
+    // Mic starve: keep the soundboard alive through the gap; the
+    // buffered ring covers the voice side until mic frames return.
+    if (g_micRing.available() < (size_t)fs)
+        ProduceStarveFrame(fsOut, outRate);
+
+    // ---- consume: drift-matched fractional read ------------------
+    // Exclusive-mode devices deliver their own period on their own
+    // clock; shared mode is engine-paced but the code path is the
+    // same. The read advances a fractional position through the ring
+    // (linear interpolation) at g_asrcSpeed ring samples per output
+    // sample, so neither a period mismatch (hold-last-frame buzz) nor
+    // clock drift (skip clicks / starve fades) ever reaches the
+    // device buffer. The +-2% trim is inaudible on speech.
+    // dst holds at most OUT_MAX samples; anything beyond that (an
+    // absurdly large device period) is zero-filled in the fan-out.
+    const ma_uint32 emitN =
+        frameCount < (ma_uint32)OUT_MAX ? frameCount : (ma_uint32)OUT_MAX;
+    int16_t dst[OUT_MAX];
+    const double frac0 = g_asrcFrac;
+    const double total = frac0 + (double)emitN * (double)g_asrcSpeed;
+    const ma_uint32 nPhys = (ma_uint32)total + 2;      // local read window
+    g_asrcFrac = total - floor(total);                 // fractional remainder stays ahead of the tail
+    const int have = (int)g_outRing.available();
+    bool underflowed = false;
+
+    if (emitN == frameCount && have >= (int)nPhys) {
+        // Local window only: the ring tail advances by exactly
+        // floor(total) samples; the fractional remainder (g_asrcFrac)
+        // is re-read from the same region next callback, so cursor and
+        // tail can never desynchronize.
+        int16_t tmp[OUT_MAX + OUT_MAX / 32 + 8];   // OUT_MAX + ~3% speed trim + guard
+        g_outRing.read(tmp, (size_t)nPhys);
+        // read() advanced the tail by nPhys; the cursor consumed only
+        // floor(total) = nPhys - 2. Rewind the consumer tail by exactly
+        // two so the fractional remainder (g_asrcFrac) is re-read from
+        // the same region next callback. Consumer-only tail writer:
+        // the producer never touches tail, so this is SPSC-safe.
+        g_outRing.tail.fetch_sub(2, std::memory_order_relaxed);
+        double pos = frac0;
+        for (ma_uint32 i = 0; i < emitN; i++) {
+            int pi = (int)pos;
+            float f = (float)(pos - (double)pi);
+            dst[i] = (int16_t)lrintf((1.0f - f) * (float)tmp[pi] + f * (float)tmp[pi + 1]);
+            pos += (double)g_asrcSpeed;
+        }
+    } else {
+        // Underflow (mic gap drained the ring) or an oversized device
+        // period: emit what is there and fade the tail from the last
+        // good frame — one analog-style fade, then digital zero (the
+        // EmitFading contract).
+        underflowed = true;
+        g_asrcFrac = 0.0;
+        int take = have < (int)emitN ? have : (int)emitN;
+        if (take > OUT_MAX) take = OUT_MAX;
+        if (take > 0) g_outRing.read(dst, (size_t)take);
+        const ma_uint32 tail = emitN - (ma_uint32)take;
+        for (ma_uint32 i = 0; i < tail; i++) {
+            int16_t sv = (g_lastOutValid && (int)i < g_lastOutLen)
+                ? g_lastOutFrame[i] : 0;
+            float fade = 1.0f - (float)i / (float)(tail ? tail : 1);
+            dst[take + i] = clamp_s16((int)((float)sv * fade));
+        }
+    }
+
+    // ---- controller: trim the read rate by the sustained fill ----
+    // Steady state (matched clocks) the post-consume fill averages
+    // one chain frame plus half the cushion; a device clock running
+    // fast drains it (stretch below 1.0), slow overfills it (squeeze
+    // above 1.0). Low-passed so the produce granularity (whole 10 ms
+    // frames) does not wiggle the trim.
+    {
+        const float fillEnd = (float)g_outRing.available();
+        g_asrcFilt += (fillEnd - g_asrcFilt) * 0.02f;
+        // Steady state the produce loop leaves the fsOut/2 cushion plus
+        // two guard samples; err is zero there, sign flips with clock
+        // drift. Fast device (ring draining) -> err negative -> slow the
+        // read; slow device (ring overfilling) -> err positive -> speed it.
+        const float err = g_asrcFilt - ((float)fsOut * 0.5f + 2.0f);
+        float speed = 1.0f + err * 2e-5f;
+        if (speed > 1.02f) speed = 1.02f;
+        if (speed < 0.98f) speed = 0.98f;
+        g_asrcSpeed = speed;
+    }
+
+    // Out meter and fail-open memory tap the final emitted frame
+    // (after splice, soundboard and limiter) = what voice apps hear.
     {
         double acc = 0.0;
-        for (int i = 0; i < fsOut; i++) {
-            int16_t v = (g_outChannels == 2) ? out[i*2] : out[i];
-            acc += (double)v * v;
-        }
-        g_last_out_rms = (float)sqrt(acc / (double)(fsOut > 0 ? fsOut : 1));
+        for (ma_uint32 i = 0; i < emitN; i++)
+            acc += (double)dst[i] * dst[i];
+        g_last_out_rms = (float)sqrt(acc / (double)frameCount);
     }
-    // Remember what we emitted for fail-open fades (mic starve etc).
-    for (int i = 0; i < fsOut; i++)
-        g_lastOutFrame[i] = (g_outChannels == 2) ? out[i*2] : out[i];
-    g_lastOutLen = fsOut;
-    g_lastOutValid = true;
-    // Convert s16 -> f32 if device is float format
+    {
+        const int keepN = (int)frameCount < MAX_FRAME_SIZE
+            ? (int)frameCount : MAX_FRAME_SIZE;
+        memcpy(g_lastOutFrame, dst, (size_t)keepN * sizeof(int16_t));
+        g_lastOutLen = keepN;
+        g_lastOutValid = true;
+    }
+    if (underflowed) { g_lastOutLen = 0; g_lastOutValid = false; }
+
+    // Fan out to channels and convert to the device format.
+    for (ma_uint32 i = 0; i < frameCount; i++) {
+        int16_t v = (i < emitN) ? dst[i] : 0;
+        if (g_outChannels == 2) { out[i*2] = v; out[i*2+1] = v; }
+        else out[i] = v;
+    }
     if (g_outFormat == ma_format_f32) {
         float* fout = (float*)outRaw;
-        for (int i = (int)(fsOut * g_outChannels) - 1; i >= 0; i--)
+        for (int i = (int)(frameCount * g_outChannels) - 1; i >= 0; i--)
             fout[i] = (float)((int16_t*)outRaw)[i] / 32768.0f;
     }
 }
@@ -2319,11 +2382,13 @@ void StartMonitor() {
     const int monIdx = MonitorDeviceIndex();
     if (monIdx < 0 || monIdx >= (int)g_playbackDevices.size()) return;
 
-    // In high-band splice mode the chain runs at 16 kHz but the
-    // output (and the soundboard mix fed to the monitor) is 48 kHz,
-    // so the monitor device must match the output rate, not the
-    // chain rate — otherwise the fed frames are the wrong length.
-    const int sr = EffectiveHighband() ? 48000 : g_sampleRate.load();
+    // The produce stage feeds the monitor at the output rate: 48 kHz
+    // when the high-band splice is live, 48 kHz in stealth exclusive
+    // mode (upsampled, not spliced), else the chain rate. So the
+    // monitor device must always match OutRate() — otherwise the fed
+    // frames are the wrong length (or pads advance at the wrong
+    // speed: the stealth path mixes the soundboard exactly once).
+    const int sr = OutRate();
     g_monitorRate = sr;
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
     cfg.playback.format    = ma_format_s16;
@@ -2569,6 +2634,8 @@ void StartAEC() {
     g_micRing.reset();
     g_refRing.reset();
     g_micRing48.reset();
+    g_outRing.reset();
+    g_asrcFrac = 0.0; g_asrcFilt = 0.0f; g_asrcSpeed = 1.0f;   // output ASRC
     g_up3.reset();   // stealth upsample path uses it even when HBS is off
 
     int sr = g_sampleRate.load();
@@ -2789,6 +2856,7 @@ void StopAEC() {
     ma_device_uninit(&g_micDevice);
     ma_device_uninit(&g_loopbackDevice);
     ma_device_uninit(&g_outputDevice);
+    g_outRing.reset();   // no callbacks after this: safe to clear
     g_isRunning = false;
     g_stealthOutput = false;   // recompute from intent on next StartAEC
     // Audio callbacks are dead (devices uninited) — reset soundboard state

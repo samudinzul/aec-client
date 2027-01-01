@@ -5,6 +5,11 @@ All notable changes to AEC Client are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.4-beta4] - 2027-01-02
+- feat: output ASRC ring — chain feeds `g_outRing`, device callback reads with drift-matched fractional interpolation + +/-2% clock trim, so exclusive-mode period/clock drift never reaches the buffer (stealth crackle)
+- feat: monitor device runs at `OutRate()` in all modes (fixed double soundboard mix in stealth)
+- fix: remove hard frame-hold / starve fades from `output_callback` (replaced by ASRC)
+
 ## [Unreleased]
 
 ## [1.15.4-beta3] - 2026-12-30
